@@ -2037,7 +2037,8 @@ pub(crate) fn open_file_def() -> ToolDefinition {
         name: "open_file".to_string(),
         description: "Open a project file in the editor, optionally at a specific line and column. \
             The viewport will center on the target position. Use after list_files or search_project \
-            to examine a file in context. Path is relative to project root."
+            to examine a file in context. Paths are relative to the project root, or absolute. \
+            Opening a file outside the project asks the user for approval first."
             .to_string(),
         required_scope: RequiredScope {
             file_scope: FileScope::File,
@@ -2051,7 +2052,9 @@ pub(crate) fn open_file_def() -> ToolDefinition {
                 name: "path".to_string(),
                 param_type: ParamType::String,
                 required: true,
-                description: "File path relative to project root.".to_string(),
+                description:
+                    "File path relative to the project root, or an absolute or ~ path. A file outside the project needs the user's approval."
+                        .to_string(),
             },
             ToolParam {
                 name: "create".to_string(),

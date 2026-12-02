@@ -6,6 +6,7 @@ mod contexts;
 mod debug;
 mod edit;
 mod files;
+pub(crate) use files::expand_tilde;
 mod git;
 mod launch;
 mod lsp;

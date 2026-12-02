@@ -282,7 +282,10 @@ impl Editor {
                     changed = true;
                 }
                 StreamChunk::ExternalPermissionCancelled => {
-                    self.resolve_external_permission(false);
+                    // Withdraws Claude's own prompt, never an editor request.
+                    if self.external_permission_is_provider() {
+                        self.resolve_external_permission(false);
+                    }
                     changed = true;
                 }
                 StreamChunk::ExternalSession(id) => {

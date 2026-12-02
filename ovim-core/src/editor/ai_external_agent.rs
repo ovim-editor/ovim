@@ -28,12 +28,41 @@ pub(crate) struct ExternalPermission {
     pub name: String,
     pub input: Value,
     pub reason: String,
-    pub response: tokio::sync::oneshot::Sender<crate::ai::chat_types::ExternalPermissionAnswer>,
+    pub response: PermissionReply,
     question_index: usize,
     answers: serde_json::Map<String, Value>,
 }
 
+/// Who receives the user's decision on an external permission prompt.
+pub(crate) enum PermissionReply {
+    /// Claude Code's own `canUseTool` callback.
+    Provider(tokio::sync::oneshot::Sender<crate::ai::chat_types::ExternalPermissionAnswer>),
+    /// The editor bridge's `open_file`, asked to open a file outside the
+    /// turn's workspace. The editor opens the file itself once allowed.
+    OpenFile(super::ai_editor_mcp::OutsideOpenRequest),
+}
+
+impl PermissionReply {
+    /// Answer a provider callback; an editor request answers through the
+    /// editor instead and is dropped here.
+    fn send(self, answer: crate::ai::chat_types::ExternalPermissionAnswer) {
+        if let Self::Provider(response) = self {
+            let _ = response.send(answer);
+        }
+    }
+}
+
 impl ExternalPermission {
+    pub(super) fn outside_open(request: super::ai_editor_mcp::OutsideOpenRequest) -> Self {
+        Self {
+            name: "open_file".into(),
+            input: json!({"path": request.path}),
+            reason: "Open a file outside the workspace".into(),
+            response: PermissionReply::OpenFile(request),
+            question_index: 0,
+            answers: serde_json::Map::new(),
+        }
+    }
     fn valid_questions(&self) -> bool {
         let Some(questions) = self.input.get("questions").and_then(Value::as_array) else {
             return false;
@@ -70,7 +99,7 @@ impl ExternalPermission {
             })
             .flatten()
     }
-    fn summary(&self) -> String {
+    pub(super) fn summary(&self) -> String {
         if let Some(question) = self.question() {
             let mut text = question["question"]
                 .as_str()
@@ -88,6 +117,8 @@ impl ExternalPermission {
             }
             text.push_str("\n\nType your answer in the composer and press Enter.");
             text
+        } else if let PermissionReply::OpenFile(request) = &self.response {
+            request.summary()
         } else {
             claude_code::permission_summary(&self.name, &self.input, &self.reason)
         }
@@ -209,6 +240,11 @@ impl Editor {
             .as_ref()
     }
 
+    pub(crate) fn external_permission_is_provider(&self) -> bool {
+        self.external_permission()
+            .is_some_and(|pending| matches!(pending.response, PermissionReply::Provider(_)))
+    }
+
     pub(crate) fn external_permission_summary(&self) -> Option<String> {
         self.external_permission().map(ExternalPermission::summary)
     }
@@ -227,7 +263,11 @@ impl Editor {
         let Some(pending) = pending else {
             return false;
         };
-        let _ = pending
+        if let PermissionReply::OpenFile(request) = pending.response {
+            self.resolve_outside_open(request, allow);
+            return true;
+        }
+        pending
             .response
             .send(crate::ai::chat_types::ExternalPermissionAnswer { allow, input: None });
         self.set_status_message(if allow {
@@ -277,7 +317,7 @@ impl Editor {
         } else {
             let mut pending = state.permission.take().expect("question callback");
             pending.input["answers"] = Value::Object(pending.answers);
-            let _ = pending
+            pending
                 .response
                 .send(crate::ai::chat_types::ExternalPermissionAnswer {
                     allow: true,
@@ -574,14 +614,14 @@ impl Editor {
             name,
             input,
             reason,
-            response,
+            response: PermissionReply::Provider(response),
             question_index: 0,
             answers: serde_json::Map::new(),
         };
         let summary = permission.summary();
         if permission.name == "AskUserQuestion" {
             if !permission.valid_questions() {
-                let _ = permission
+                permission
                     .response
                     .send(crate::ai::chat_types::ExternalPermissionAnswer::default());
                 self.set_status_message("Claude Code sent an invalid question");
@@ -591,6 +631,9 @@ impl Editor {
                 conv.append_assistant_message(summary.clone(), "Claude Agent".into());
             }
         }
+        // Claude's own prompts take the slot; an editor open_file waiting on
+        // the user is answered rather than silently dropped.
+        self.supersede_outside_open();
         if let Some(state) = self
             .ai_state
             .chat

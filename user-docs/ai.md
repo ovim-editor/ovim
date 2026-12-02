@@ -586,9 +586,12 @@ The private MCP connection also exposes editor tools:
 
 - `workspace_context` refreshes the active/open files, cursor, selection,
   diagnostics and bounded editor snapshot, including unsaved visible content.
-- `open_file` shows an existing file in the current workspace, optionally at a
-  line/column, preserving unsaved buffers. File creation and paths escaping the
-  workspace (including symlink escapes) are rejected.
+- `open_file` shows an existing file, optionally at a line/column, preserving
+  unsaved buffers. Relative paths start at the workspace; absolute and `~`
+  paths are taken as given. A file outside the workspace (including through a
+  symlink) opens only after you approve the prompt (`Ctrl-Y` allows, `Ctrl-N`
+  denies; the desktop app shows Allow once and Deny). Approval covers that one call.
+  File creation is rejected.
 - `explain_with_codebase` presents an interactive concept/code/diff
   walkthrough. Claude waits until you finish, dismiss it, or ask a question.
   Questions return to the running Claude turn. Completed walkthroughs support replay.

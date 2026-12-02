@@ -2,6 +2,7 @@
 //! only through the owning provider job, never through global session discovery.
 use super::{
     ai_chat_state::{CodeExplanationContinuation, PendingWalkthroughCall},
+    ai_external_agent::{ExternalPermission, PermissionReply},
     Editor,
 };
 use crate::ai::{
@@ -10,6 +11,7 @@ use crate::ai::{
 };
 use crate::mcp::{JsonRpcError, JsonRpcRequest, JsonRpcResponse};
 use serde_json::{json, Value};
+use std::path::PathBuf;
 use tokio::sync::oneshot;
 
 fn reply(id: Value, result: Result<Value, JsonRpcError>) -> Value {
@@ -49,6 +51,36 @@ pub(super) fn walkthrough_reply(id: Value, request_id: &str, result: ToolResult)
             ),
         ),
         error => tool_reply(id, error),
+    }
+}
+
+enum OpenTarget {
+    Inside(PathBuf),
+    Outside { path: PathBuf, root: PathBuf },
+}
+
+/// An editor-bridge `open_file` for a file outside the turn's workspace,
+/// waiting on the user's approval.
+pub(crate) struct OutsideOpenRequest {
+    request_id: String,
+    rpc_id: Value,
+    response: oneshot::Sender<Value>,
+    pub path: PathBuf,
+    root: PathBuf,
+    args: Value,
+}
+
+impl OutsideOpenRequest {
+    fn reply(self, result: ToolResult) {
+        let _ = self.response.send(tool_reply(self.rpc_id, result));
+    }
+
+    pub(super) fn summary(&self) -> String {
+        format!(
+            "Claude Code: open_file\n\nOpen a file outside the workspace:\n{}\n\nWorkspace: {}\n\nThe file opens in the editor, where Claude can read it through the editor tools.\n\nApproval applies to this invocation only.",
+            self.path.display(),
+            self.root.display()
+        )
     }
 }
 
@@ -195,8 +227,21 @@ impl Editor {
                 }
             }
             EditorBridgeTool::OpenFile => {
-                match self.editor_mcp_path(args["path"].as_str().unwrap_or_default()) {
-                    Ok(path) => self.handle_open_file_at_absolute_path(&path, &args, false),
+                match self.editor_mcp_open_target(args["path"].as_str().unwrap_or_default()) {
+                    Ok(OpenTarget::Inside(path)) => {
+                        self.handle_open_file_at_absolute_path(&path, &args, false)
+                    }
+                    Ok(OpenTarget::Outside { path, root }) => {
+                        self.ask_outside_open(OutsideOpenRequest {
+                            request_id,
+                            rpc_id,
+                            response,
+                            path,
+                            root,
+                            args,
+                        });
+                        return;
+                    }
                     Err(error) => ToolResult::Error(error),
                 }
             }
@@ -247,6 +292,98 @@ impl Editor {
             }
         };
         let _ = response.send(tool_reply(rpc_id, result));
+    }
+
+    /// Resolve `open_file`'s path. Relative paths start at the turn's
+    /// workspace; absolute and `~` paths are taken as given. A file outside
+    /// the workspace (including through a symlink) needs the user's approval.
+    fn editor_mcp_open_target(&self, path: &str) -> Result<OpenTarget, String> {
+        let root = &self
+            .ai_state
+            .chat
+            .as_ref()
+            .and_then(|chat| chat.external_agent.as_ref())
+            .ok_or("Editor connection ended")?
+            .root;
+        let expanded = crate::commands::expand_tilde(path)?;
+        let path = root
+            .join(expanded)
+            .canonicalize()
+            .map_err(|error| format!("Cannot open {path}: {error}"))?;
+        if !path.is_file() {
+            return Err(format!("{} is not a file", path.display()));
+        }
+        Ok(if path.starts_with(root) {
+            OpenTarget::Inside(path)
+        } else {
+            OpenTarget::Outside {
+                path,
+                root: root.clone(),
+            }
+        })
+    }
+
+    /// Hold an outside-workspace `open_file` on the approval prompt. One
+    /// decision is shown at a time, so a second request waits its turn by
+    /// being refused while another prompt is open.
+    fn ask_outside_open(&mut self, request: OutsideOpenRequest) {
+        let Some(state) = self
+            .ai_state
+            .chat
+            .as_mut()
+            .and_then(|chat| chat.external_agent.as_mut())
+        else {
+            return request.reply(ToolResult::Error("Editor connection ended".into()));
+        };
+        if state.permission.is_some() {
+            return request.reply(ToolResult::Error(
+                "Another approval is waiting for the user; try again after it is answered".into(),
+            ));
+        }
+        let permission = ExternalPermission::outside_open(request);
+        let summary = permission.summary();
+        state.permission = Some(permission);
+        self.ai_state.ai_attention_generation =
+            self.ai_state.ai_attention_generation.saturating_add(1);
+        self.set_status_message(summary);
+    }
+
+    pub(super) fn resolve_outside_open(&mut self, request: OutsideOpenRequest, allow: bool) {
+        if !allow {
+            self.set_status_message(format!("Denied opening {}", request.path.display()));
+            let path = request.path.display().to_string();
+            return request.reply(ToolResult::Error(format!("The user denied opening {path}")));
+        }
+        let result = self.handle_open_file_at_absolute_path(&request.path, &request.args, false);
+        if matches!(result, ToolResult::Success(_)) {
+            self.set_status_message(format!("Opened {}", request.path.display()));
+        }
+        request.reply(result);
+    }
+
+    /// Answer a pending outside-workspace `open_file` when Claude's own
+    /// permission prompt needs the slot.
+    pub(super) fn supersede_outside_open(&mut self) {
+        if let Some(request) = self.take_outside_open(|_| true) {
+            request.reply(ToolResult::Error(
+                "Claude Code asked for another permission before the user answered; ask again if the file is still needed".into(),
+            ));
+        }
+    }
+
+    fn take_outside_open(
+        &mut self,
+        matches: impl FnOnce(&OutsideOpenRequest) -> bool,
+    ) -> Option<OutsideOpenRequest> {
+        let state = self.ai_state.chat.as_mut()?.external_agent.as_mut()?;
+        match &state.permission.as_ref()?.response {
+            PermissionReply::OpenFile(request) if matches(request) => {}
+            _ => return None,
+        }
+        match state.permission.take()?.response {
+            PermissionReply::OpenFile(request) => Some(request),
+            PermissionReply::Provider(_) => unreachable!("checked above"),
+        }
     }
 
     fn editor_mcp_path(&self, path: &str) -> Result<std::path::PathBuf, String> {
@@ -325,6 +462,12 @@ impl Editor {
     }
 
     pub(crate) fn cancel_editor_mcp_request(&mut self, id: &str) {
+        if self
+            .take_outside_open(|request| request.request_id == id)
+            .is_some()
+        {
+            self.set_status_message("Claude Code withdrew its request to open a file");
+        }
         if self.editor_mcp_walkthrough_request() == Some(id) {
             self.finish_code_explanation(true);
         }
@@ -580,29 +723,143 @@ mod tests {
         assert!(editor.ai_chat_has_pending_code_explanation());
         assert!(editor.finish_code_explanation(false));
         assert_eq!(walkthrough.await.unwrap()["result"]["isError"], false);
-        let outside = tempfile::NamedTempFile::new().unwrap();
+        // A missing file and a directory fail without asking anyone.
         result = request(
             &mut editor,
-            "outside",
+            "missing",
             "tools/call",
-            json!({"name":"open_file", "arguments":{"path":outside.path()}}),
+            json!({"name":"open_file", "arguments":{"path":"missing.rs"}}),
         )
         .await
         .unwrap();
         assert_eq!(result["result"]["isError"], true);
+        assert!(!editor.ai_chat_has_pending_tool_approval());
         #[cfg(unix)]
         {
+            // A symlink escape is outside the workspace, so it asks too.
+            let outside = tempfile::NamedTempFile::new().unwrap();
             std::os::unix::fs::symlink(outside.path(), directory.path().join("escape.rs")).unwrap();
-            result = request(
+            let mut pending = request(
                 &mut editor,
                 "escape",
                 "tools/call",
                 json!({"name":"open_file", "arguments":{"path":"escape.rs"}}),
-            )
-            .await
-            .unwrap();
+            );
+            assert!(pending.try_recv().is_err());
+            assert!(editor.ai_chat_has_pending_tool_approval());
+            assert!(editor.ai_chat_resolve_pending_tool_approval(false, false));
+            result = pending.await.unwrap();
             assert_eq!(result["result"]["isError"], true);
         }
+    }
+
+    type OutsideFixture = (
+        Editor,
+        tokio::sync::mpsc::UnboundedSender<StreamChunk>,
+        tempfile::TempDir,
+        tempfile::TempDir,
+        std::path::PathBuf,
+    );
+
+    fn outside_fixture() -> OutsideFixture {
+        let workspace = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let file = elsewhere.path().join("notes 🦦.md");
+        std::fs::write(&file, "one\ntwo\nthree\n").unwrap();
+        let mut editor = editor();
+        let tx = attach(&mut editor);
+        editor
+            .ai_state
+            .chat
+            .as_mut()
+            .unwrap()
+            .external_agent
+            .as_mut()
+            .unwrap()
+            .root = workspace.path().canonicalize().unwrap();
+        let file = file.canonicalize().unwrap();
+        (editor, tx, workspace, elsewhere, file)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn outside_open_waits_for_approval_then_opens_at_line() {
+        let (mut editor, _tx, _workspace, _elsewhere, file) = outside_fixture();
+        let generation = editor.ai_chat_attention_generation();
+        let mut pending = request(
+            &mut editor,
+            "outside",
+            "tools/call",
+            json!({"name":"open_file", "arguments":{"path":file, "line":2}}),
+        );
+        assert!(pending.try_recv().is_err(), "answered before the user did");
+        assert!(editor.ai_chat_attention_generation() > generation);
+        assert!(!editor.ai_chat_pending_tool_approval_can_remember());
+        let summary = editor.ai_chat_pending_tool_approval_summary().unwrap();
+        assert!(summary.contains(&file.display().to_string()), "{summary}");
+        assert!(summary.contains("outside the workspace"), "{summary}");
+        assert_ne!(editor.buffer().file_path(), Some(file.to_str().unwrap()));
+
+        assert!(editor.ai_chat_resolve_pending_tool_approval(true, false));
+        let result = pending.await.unwrap();
+        assert_eq!(result["result"]["isError"], false, "{result}");
+        assert!(!editor.ai_chat_has_pending_tool_approval());
+        assert_eq!(editor.buffer().file_path(), Some(file.to_str().unwrap()));
+        assert_eq!(editor.buffer().cursor().line(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn outside_open_denied_leaves_the_editor_alone() {
+        let (mut editor, _tx, _workspace, _elsewhere, file) = outside_fixture();
+        let before = editor.buffer().id();
+        let pending = request(
+            &mut editor,
+            "outside",
+            "tools/call",
+            json!({"name":"open_file", "arguments":{"path":file}}),
+        );
+        assert!(editor.ai_chat_resolve_pending_tool_approval(false, false));
+        let result = pending.await.unwrap();
+        assert_eq!(result["result"]["isError"], true);
+        let text = result["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("denied"), "{text}");
+        assert_eq!(editor.buffer().id(), before);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn outside_open_yields_to_cancellation_and_to_claude_prompts() {
+        let (mut editor, _tx, _workspace, _elsewhere, file) = outside_fixture();
+        let open = |editor: &mut Editor, id: &str| {
+            request(
+                editor,
+                id,
+                "tools/call",
+                json!({"name":"open_file", "arguments":{"path":file}}),
+            )
+        };
+        // Claude withdrawing the MCP call withdraws the prompt.
+        let _withdrawn = open(&mut editor, "first");
+        editor.cancel_editor_mcp_request("other");
+        assert!(editor.ai_chat_has_pending_tool_approval());
+        editor.cancel_editor_mcp_request("first");
+        assert!(!editor.ai_chat_has_pending_tool_approval());
+
+        // A second open while one is pending is refused, not queued.
+        let _first = open(&mut editor, "second");
+        let refused = open(&mut editor, "third").await.unwrap();
+        assert_eq!(refused["result"]["isError"], true);
+
+        // Withdrawing Claude's own prompt leaves the editor request alone.
+        _tx.send(StreamChunk::ExternalPermissionCancelled).unwrap();
+        editor.poll_pending_ai_chat_job();
+        assert!(editor.ai_chat_has_pending_tool_approval());
+        assert!(!editor.external_permission_is_provider());
+
+        // Claude's own permission prompt takes the slot and the open is answered.
+        let (tx, _rx) = oneshot::channel();
+        editor.receive_external_permission("Bash".into(), json!({"command":"ls"}), "".into(), tx);
+        let superseded = _first.await.unwrap();
+        assert_eq!(superseded["result"]["isError"], true);
+        assert!(editor.external_permission_is_provider());
     }
 
     #[tokio::test]
