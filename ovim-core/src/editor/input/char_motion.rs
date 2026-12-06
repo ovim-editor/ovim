@@ -37,9 +37,18 @@ pub fn handle_char_motion(
         return Ok(());
     }
 
-    // `r<CR>` replaces the characters with a line break
+    // `r<CR>` replaces with a line break; `r<Tab>` and `f<Tab>`/`t<Tab>`/`F<Tab>`/`T<Tab>`
+    // treat Tab as the literal `\t` character (verified in `nvim --clean`).
     let key = match (motion, key.code) {
         (CharMotion::Replace, KeyCode::Enter) => KeyEvent::new(KeyCode::Char('\n'), key.modifiers),
+        (
+            CharMotion::Replace
+            | CharMotion::Find
+            | CharMotion::Till
+            | CharMotion::FindBack
+            | CharMotion::TillBack,
+            KeyCode::Tab,
+        ) => KeyEvent::new(KeyCode::Char('\t'), key.modifiers),
         _ => key,
     };
 

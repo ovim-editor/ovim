@@ -124,88 +124,9 @@ impl TextObjects {
         })
     }
 
-    /// Gets the range for "around word" (aw)
+    /// Gets the range for "around word" (aw).
     pub fn around_word(buffer: &Buffer) -> Option<TextObjectRange> {
-        let line_idx = buffer.cursor().line();
-        let col = buffer.cursor_char_col().0;
-
-        if line_idx >= buffer.line_count() {
-            return None;
-        }
-
-        let line_text = crate::display::line_content(buffer.rope(), line_idx);
-        let chars: Vec<char> = line_text.chars().collect();
-
-        if col >= chars.len() {
-            return None;
-        }
-
-        let is_word_char = |c: char| c.is_alphanumeric() || c == '_';
-
-        // If cursor is on whitespace, select the whitespace
-        if !is_word_char(chars[col]) {
-            let mut start_col = col;
-            while start_col > 0 && !is_word_char(chars[start_col - 1]) {
-                start_col -= 1;
-            }
-
-            let mut end_col = col;
-            while end_col < chars.len() && !is_word_char(chars[end_col]) {
-                end_col += 1;
-            }
-
-            return Some(TextObjectRange {
-                start_line: line_idx,
-                start_col: CharCol(start_col),
-                end_line: line_idx,
-                end_col: CharCol(end_col), // Already exclusive
-            });
-        }
-
-        // Find start of word
-        let mut start_col = col;
-        while start_col > 0 && is_word_char(chars[start_col - 1]) {
-            start_col -= 1;
-        }
-
-        // Find end of word
-        let mut end_col = col;
-        while end_col < chars.len() && is_word_char(chars[end_col]) {
-            end_col += 1;
-        }
-
-        // Include trailing whitespace, but only if there's non-whitespace after it
-        // (i.e., don't include trailing space if it's the last word on the line)
-        let word_end = end_col;
-        while end_col < chars.len() && chars[end_col].is_whitespace() && chars[end_col] != '\n' {
-            end_col += 1;
-        }
-
-        // Check if we found trailing whitespace followed by more content
-        let has_trailing_space = end_col > word_end;
-        let has_content_after = end_col < chars.len();
-
-        // Vim's aw behavior:
-        // - If there's trailing whitespace before more content, include it
-        // - If this is the last word (no trailing whitespace or no content after), include leading whitespace
-        if has_trailing_space && has_content_after {
-            // Keep end_col with trailing whitespace included
-        } else {
-            // Reset end_col to just after the word
-            end_col = word_end;
-
-            // Include leading whitespace instead
-            while start_col > 0 && chars[start_col - 1].is_whitespace() {
-                start_col -= 1;
-            }
-        }
-
-        Some(TextObjectRange {
-            start_line: line_idx,
-            start_col: CharCol(start_col),
-            end_line: line_idx,
-            end_col: CharCol(end_col), // Already exclusive
-        })
+        Self::around_word_impl(buffer, false)
     }
 
     /// Gets the range for "inner WORD" (iW).
@@ -265,22 +186,49 @@ impl TextObjects {
     /// Gets the range for "around WORD" (aW).
     /// WORD uses non-whitespace runs (punctuation is part of the WORD).
     pub fn around_big_word(buffer: &Buffer) -> Option<TextObjectRange> {
+        Self::around_word_impl(buffer, true)
+    }
+
+    /// Shared implementation of `aw` (`big = false`) and `aW` (`big = true`).
+    ///
+    /// Matches Vim's 3-class word model (keyword / punctuation / whitespace for
+    /// `aw`, non-whitespace / whitespace for `aW`):
+    /// - On whitespace: take the whitespace run plus the following word (or
+    ///   cross into the next line if the whitespace reaches EOL; return `None`
+    ///   when no word follows).
+    /// - On a word/punctuation run: take the run plus trailing whitespace if
+    ///   any exists (even at EOL); otherwise take leading whitespace.
+    fn around_word_impl(buffer: &Buffer, big: bool) -> Option<TextObjectRange> {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Class {
+            Whitespace,
+            Keyword,
+            Punct,
+        }
+        let classify = |c: char| -> Class {
+            if c.is_whitespace() {
+                Class::Whitespace
+            } else if big || c.is_alphanumeric() || c == '_' {
+                Class::Keyword
+            } else {
+                Class::Punct
+            }
+        };
+
         let line_idx = buffer.cursor().line();
         let col = buffer.cursor_char_col().0;
-
         if line_idx >= buffer.line_count() {
             return None;
         }
 
         let line_text = crate::display::line_content(buffer.rope(), line_idx);
         let chars: Vec<char> = line_text.chars().collect();
-
         if col >= chars.len() {
             return None;
         }
 
-        // If cursor is on whitespace, select the whitespace sequence.
-        if chars[col].is_whitespace() {
+        let cursor_class = classify(chars[col]);
+        if cursor_class == Class::Whitespace {
             let mut start_col = col;
             while start_col > 0 && chars[start_col - 1].is_whitespace() {
                 start_col -= 1;
@@ -289,36 +237,71 @@ impl TextObjects {
             while end_col < chars.len() && chars[end_col].is_whitespace() {
                 end_col += 1;
             }
-            return Some(TextObjectRange {
-                start_line: line_idx,
-                start_col: CharCol(start_col),
-                end_line: line_idx,
-                end_col: CharCol(end_col),
-            });
+
+            if end_col < chars.len() {
+                let word_class = classify(chars[end_col]);
+                while end_col < chars.len() && classify(chars[end_col]) == word_class {
+                    end_col += 1;
+                }
+                return Some(TextObjectRange {
+                    start_line: line_idx,
+                    start_col: CharCol(start_col),
+                    end_line: line_idx,
+                    end_col: CharCol(end_col),
+                });
+            }
+
+            // Whitespace runs to EOL: follow into the next line as Vim does.
+            let next_line = line_idx + 1;
+            if next_line < buffer.line_count() {
+                let next_text = crate::display::line_content(buffer.rope(), next_line);
+                let next_chars: Vec<char> = next_text.chars().collect();
+                if next_chars.is_empty() {
+                    return Some(TextObjectRange {
+                        start_line: line_idx,
+                        start_col: CharCol(start_col),
+                        end_line: next_line,
+                        end_col: CharCol::ZERO,
+                    });
+                }
+                let mut next_end = 0;
+                while next_end < next_chars.len() && next_chars[next_end].is_whitespace() {
+                    next_end += 1;
+                }
+                if next_end < next_chars.len() {
+                    let word_class = classify(next_chars[next_end]);
+                    while next_end < next_chars.len()
+                        && classify(next_chars[next_end]) == word_class
+                    {
+                        next_end += 1;
+                    }
+                    return Some(TextObjectRange {
+                        start_line: line_idx,
+                        start_col: CharCol(start_col),
+                        end_line: next_line,
+                        end_col: CharCol(next_end),
+                    });
+                }
+            }
+            return None;
         }
 
-        // Find WORD boundaries (contiguous non-whitespace).
         let mut start_col = col;
-        while start_col > 0 && !chars[start_col - 1].is_whitespace() {
+        while start_col > 0 && classify(chars[start_col - 1]) == cursor_class {
             start_col -= 1;
         }
 
         let mut end_col = col;
-        while end_col < chars.len() && !chars[end_col].is_whitespace() {
+        while end_col < chars.len() && classify(chars[end_col]) == cursor_class {
             end_col += 1;
         }
 
-        // Include trailing whitespace if followed by more content,
-        // otherwise include leading whitespace.
         let word_end = end_col;
         while end_col < chars.len() && chars[end_col].is_whitespace() && chars[end_col] != '\n' {
             end_col += 1;
         }
 
-        let has_trailing_space = end_col > word_end;
-        let has_content_after = end_col < chars.len();
-        if !(has_trailing_space && has_content_after) {
-            end_col = word_end;
+        if end_col == word_end {
             while start_col > 0 && chars[start_col - 1].is_whitespace() {
                 start_col -= 1;
             }

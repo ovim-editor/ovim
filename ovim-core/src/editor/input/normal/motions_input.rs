@@ -119,7 +119,7 @@ pub fn try_handle(editor: &mut Editor, key_event: KeyEvent) -> Result<bool> {
             editor.clear_count();
             Ok(true)
         }
-        KeyCode::Char('+') => {
+        KeyCode::Char('+') | KeyCode::Enter => {
             let count = editor.effective_count();
             Motions::plus_motion(editor.buffer_mut(), count);
             editor.clear_count();
@@ -231,11 +231,28 @@ pub fn try_handle(editor: &mut Editor, key_event: KeyEvent) -> Result<bool> {
             Ok(true)
         }
 
-        // Jump to matching bracket
+        // Jump to matching bracket, or to {count}% of the file when a count is given
         KeyCode::Char('%') => {
-            editor.record_jump_if_moved(|editor| {
-                Motions::jump_to_matching_bracket(editor.buffer_mut())
-            });
+            if let Some(count) = editor.count() {
+                if (1..=100).contains(&count) {
+                    let line_count = editor.buffer().line_count();
+                    let max_line = line_count.saturating_sub(1);
+                    let target_line = ((count.saturating_mul(line_count).saturating_add(99)) / 100)
+                        .saturating_sub(1)
+                        .min(max_line);
+                    editor.record_jump_if_moved(|editor| {
+                        editor
+                            .buffer_mut()
+                            .cursor_mut()
+                            .set_position(target_line, GraphemeCol::ZERO);
+                        Motions::first_non_blank(editor.buffer_mut());
+                    });
+                }
+            } else {
+                editor.record_jump_if_moved(|editor| {
+                    Motions::jump_to_matching_bracket(editor.buffer_mut())
+                });
+            }
             editor.clear_count();
             Ok(true)
         }

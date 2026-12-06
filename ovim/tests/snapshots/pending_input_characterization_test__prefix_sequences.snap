@@ -1,5 +1,6 @@
 ---
 source: ovim/tests/pending_input_characterization_test.rs
+assertion_line: 249
 expression: snapshot(prefix_cases())
 ---
 gg            | g[cmd=g] g[-] => Normal (0,0)
@@ -338,7 +339,7 @@ q:            | q[cmd=q] :[-] => Normal (1,8)
 2gg           | 2[n=2] g[n=2,cmd=g] g[-] => Normal (1,2)
 2ge           | 2[n=2] g[n=2,cmd=g] e[-] => Normal (0,26)
 2gE           | 2[n=2] g[n=2,cmd=g] E[-] => Normal (0,26)
-2g_           | 2[n=2] g[n=2,cmd=g] _[-] => Normal (1,17)
+2g_           | 2[n=2] g[n=2,cmd=g] _[-] => Normal (2,5)
 2gJ           | 2[n=2] g[n=2,cmd=g] J[-] => Normal (1,18) text="foo bar(baz, qux) \"str\" end\n  alpha beta gammaxdelta\n\nlast line here\n"
 2gu           | 2[n=2] g[n=2,cmd=g] u[n=2,op=Lowercase] => Normal (1,8)
 2gU           | 2[n=2] g[n=2,cmd=g] U[n=2,op=Uppercase] => Normal (1,8)

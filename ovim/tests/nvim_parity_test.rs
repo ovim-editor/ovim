@@ -206,3 +206,75 @@ fn visual_objects_extend_the_selection() {
         (A, "vjawd", "(a, b) line\nthird\n", (0, 0)),
     ]);
 }
+
+#[test]
+fn motions_tab_char_and_around_word_parity() {
+    // Every case below was verified against `nvim --clean --headless -u NONE` (v0.12.6).
+    assert_matches_nvim(&[
+        // r<Tab> and f<Tab>/t<Tab>/F<Tab>/T<Tab>
+        ("hello\n", "r<Tab>", "\tello\n", (0, 0)),
+        ("a\tb\tc\n", "f<Tab>", "a\tb\tc\n", (0, 1)),
+        ("a\tb\tc\n", "2f<Tab>", "a\tb\tc\n", (0, 3)),
+        ("a\tb\tc\n", "$F<Tab>", "a\tb\tc\n", (0, 3)),
+        ("a\tb\tc\n", "t<Tab>", "a\tb\tc\n", (0, 0)),
+        ("a\tb\tc\n", "$T<Tab>", "a\tb\tc\n", (0, 4)),
+        // {count}% percentage jump (1..=100) and >100 no-op
+        (D, "50%", D, (4, 0)),
+        (D, "1%", D, (0, 0)),
+        (D, "100%", D, (9, 0)),
+        (D, "3j101%", D, (3, 0)),
+        ("  a\n  b\n  c\n  d\n", "50%", "  a\n  b\n  c\n  d\n", (1, 2)),
+        // {count}g_
+        ("  abc  \n  defg  \n  hi  \n", "g_", "  abc  \n  defg  \n  hi  \n", (0, 4)),
+        ("  abc  \n  defg  \n  hi  \n", "2g_", "  abc  \n  defg  \n  hi  \n", (1, 5)),
+        ("  abc  \n  defg  \n  hi  \n", "9g_", "  abc  \n  defg  \n  hi  \n", (2, 3)),
+        // gM and {count}gM (display-width percentage of line)
+        ("hello world\n", "gM", "hello world\n", (0, 5)),
+        ("abcdef\n", "gM", "abcdef\n", (0, 3)),
+        ("abcde\n", "gM", "abcde\n", (0, 2)),
+        ("a世bcde\n", "gM", "a世bcde\n", (0, 2)),
+        ("0123456789\n", "25gM", "0123456789\n", (0, 2)),
+        ("0123456789\n", "50gM", "0123456789\n", (0, 5)),
+        ("0123456789\n", "100gM", "0123456789\n", (0, 9)),
+        // go and {count}go (1-based byte offset)
+        ("a世b\ncde\n", "go", "a世b\ncde\n", (0, 0)),
+        ("a世b\ncde\n", "2go", "a世b\ncde\n", (0, 1)),
+        ("a世b\ncde\n", "4go", "a世b\ncde\n", (0, 1)),
+        ("a世b\ncde\n", "5go", "a世b\ncde\n", (0, 2)),
+        ("a世b\ncde\n", "6go", "a世b\ncde\n", (0, 2)),
+        ("a世b\ncde\n", "7go", "a世b\ncde\n", (1, 0)),
+        ("a世b\ncde\n", "99go", "a世b\ncde\n", (1, 2)),
+        ("abc\n\ndef\n", "4go", "abc\n\ndef\n", (0, 2)),
+        ("abc\n\ndef\n", "5go", "abc\n\ndef\n", (1, 0)),
+        ("abc\n\ndef\n", "6go", "abc\n\ndef\n", (2, 0)),
+        // Normal-mode <CR> and {count}<CR>
+        ("  one\n  two\n  three\n", "<CR>", "  one\n  two\n  three\n", (1, 2)),
+        ("  one\n  two\n  three\n", "2<CR>", "  one\n  two\n  three\n", (2, 2)),
+        // aw / aW parity on whitespace, punctuation, and trailing spaces
+        ("  foo   \n", "lldaw", "  \n", (0, 1)),
+        ("foo   \n", "daw", "\n", (0, 0)),
+        ("foo   \n", "4ldaw", "foo   \n", (0, 4)),
+        ("foo   \nbar\n", "4ldaw", "foo\n", (0, 2)),
+        ("  foo bar\n", "daw", " bar\n", (0, 0)),
+        ("foo   bar\n", "4ldaw", "foo\n", (0, 2)),
+        ("foo =bar\n", "4ldaw", "foobar\n", (0, 3)),
+        ("foo= bar\n", "3ldaw", "foobar\n", (0, 3)),
+        ("foo(bar)\n", "3ldaw", "foobar)\n", (0, 3)),
+        ("(foo)\n", "ldaw", "()\n", (0, 1)),
+        ("   \n", "ldaw", "   \n", (0, 1)),
+        ("  foo.bar   \n", "lldaW", "  \n", (0, 1)),
+        ("  foo.bar baz\n", "daW", " baz\n", (0, 0)),
+        ("foo.bar   \n", "8ldaW", "foo.bar   \n", (0, 8)),
+        ("foo.bar   \nbaz\n", "8ldaW", "foo.bar\n", (0, 6)),
+    ]);
+}
+
+#[test]
+fn counted_gT_switches_multiple_tabs() {
+    let mut test = EditorTest::new("tab0\n");
+    test.keys(":tabnew<CR>:tabnew<CR>:tabnew<CR>");
+    assert_eq!(test.editor.current_tab_index(), 3);
+    test.keys("2gT");
+    assert_eq!(test.editor.current_tab_index(), 1);
+}
+

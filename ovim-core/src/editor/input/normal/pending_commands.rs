@@ -88,6 +88,13 @@ pub fn try_handle(editor: &mut Editor, key_event: KeyEvent) -> Result<bool> {
             editor.clear_count();
         }
         ('g', KeyCode::Char('_')) => {
+            let count = editor.effective_count();
+            if count > 1 {
+                let line_idx = editor.buffer().cursor().line();
+                let max_line = editor.buffer().line_count().saturating_sub(1);
+                let target_line = line_idx.saturating_add(count - 1).min(max_line);
+                editor.buffer_mut().cursor_mut().set_line(target_line);
+            }
             Motions::last_non_blank(editor.buffer_mut());
             editor.clear_count();
         }
@@ -105,6 +112,70 @@ pub fn try_handle(editor: &mut Editor, key_event: KeyEvent) -> Result<bool> {
         }
         ('g', KeyCode::Char('m')) => {
             move_to_screen_line_boundary(editor, ScreenLineTarget::Middle)?;
+            editor.clear_count();
+        }
+        ('g', KeyCode::Char('M')) => {
+            // [count]gM - move to percentage (default 50%) of the current line's display width
+            let pct = editor.count().map_or(50, |c| c.min(100));
+            let line_idx = editor.buffer().cursor().line();
+            let line_text = editor
+                .buffer()
+                .line_text(line_idx)
+                .map(|l| l.to_string())
+                .unwrap_or_default();
+            let line_len = grapheme_count(&line_text);
+            let tab_width = editor.indent_options().tab_width;
+            let total_disp_width = crate::display::char_col_to_display_col(
+                &line_text,
+                line_text.chars().count(),
+                tab_width,
+            );
+            let target_disp_col = total_disp_width.saturating_mul(pct) / 100;
+            let target_char_col =
+                crate::display::display_col_to_char_col(&line_text, target_disp_col, tab_width);
+            let target_col =
+                char_to_grapheme_col(&line_text, crate::unicode::CharCol(target_char_col))
+                    .min(GraphemeCol(line_len.saturating_sub(1)));
+            let cursor = editor.buffer_mut().cursor_mut();
+            cursor.set_position(line_idx, target_col);
+            cursor.update_desired_col(target_col);
+            editor.clear_count();
+        }
+        ('g', KeyCode::Char('o')) => {
+            // [count]go - go to 1-based byte offset in buffer (default 1)
+            let target_byte = editor.effective_count().saturating_sub(1);
+            editor.record_jump_if_moved(|editor| {
+                let (target_line, target_col) = {
+                    let buf = editor.buffer();
+                    let rope = buf.rope();
+                    let total_bytes = rope.len_bytes();
+                    let last_line = buf.line_count().saturating_sub(1);
+                    if total_bytes == 0 {
+                        (0, GraphemeCol::ZERO)
+                    } else if target_byte >= total_bytes {
+                        let line_len = buf.line_index(last_line).grapheme_count();
+                        (last_line, GraphemeCol(line_len.saturating_sub(1)))
+                    } else {
+                        let char_idx = rope.byte_to_char(target_byte);
+                        let line_idx = rope.char_to_line(char_idx).min(last_line);
+                        let line_char_col = char_idx.saturating_sub(rope.line_to_char(line_idx));
+                        let line_text = buf
+                            .line_text(line_idx)
+                            .map(|l| l.to_string())
+                            .unwrap_or_default();
+                        let line_len = grapheme_count(&line_text);
+                        let col = char_to_grapheme_col(
+                            &line_text,
+                            crate::unicode::CharCol(line_char_col),
+                        )
+                        .min(GraphemeCol(line_len.saturating_sub(1)));
+                        (line_idx, col)
+                    }
+                };
+                let cursor = editor.buffer_mut().cursor_mut();
+                cursor.set_position(target_line, target_col);
+                cursor.update_desired_col(target_col);
+            });
             editor.clear_count();
         }
         ('g', KeyCode::Char('u')) => {
@@ -184,8 +255,11 @@ pub fn try_handle(editor: &mut Editor, key_event: KeyEvent) -> Result<bool> {
             editor.clear_count();
         }
         ('g', KeyCode::Char('T')) => {
-            // gT - go to previous tab
-            editor.previous_tab();
+            // [count]gT - go to previous tab [count] times
+            let count = editor.effective_count();
+            for _ in 0..count {
+                editor.previous_tab();
+            }
             editor.clear_count();
         }
         ('g', KeyCode::Char(key @ ('n' | 'N'))) => {
