@@ -14,10 +14,11 @@ use crate::editor::CursorPos;
 use crate::editor::Editor;
 use crate::editor::RegisterType;
 use crate::mode::Mode;
+use crate::motion_range::{Motion, MotionRange};
 use crate::repeat_action::RepeatAction;
 use crate::unicode::GraphemeCol;
 
-use super::normal::{apply_between, Reach};
+use super::normal::apply_motion_operator;
 
 /// Handles the second key in a character motion sequence.
 ///
@@ -70,15 +71,31 @@ pub fn handle_char_motion(
         CharMotion::Replace => handle_replace_char(editor, target, count)?,
         CharMotion::Mark => handle_set_mark(editor, target),
         CharMotion::JumpMarkLine => {
-            if operator.is_some() {
-                handle_mark_operator(editor, target, operator, true)?;
+            if let Some(op) = operator {
+                apply_motion_operator(
+                    editor,
+                    op,
+                    Motion::Mark {
+                        target,
+                        line_wise: true,
+                    },
+                    1,
+                )?;
             } else {
                 handle_jump_mark_line(editor, target);
             }
         }
         CharMotion::JumpMarkExact => {
-            if operator.is_some() {
-                handle_mark_operator(editor, target, operator, false)?;
+            if let Some(op) = operator {
+                apply_motion_operator(
+                    editor,
+                    op,
+                    Motion::Mark {
+                        target,
+                        line_wise: false,
+                    },
+                    1,
+                )?;
             } else {
                 handle_jump_mark_exact(editor, target);
             }
@@ -109,7 +126,7 @@ fn handle_set_mark(editor: &mut Editor, target: char) {
 }
 
 /// Resolves a mark character to a `(line, col)` position, if set.
-fn resolve_mark(editor: &Editor, target: char) -> Option<(usize, usize)> {
+pub(super) fn resolve_mark(editor: &Editor, target: char) -> Option<(usize, usize)> {
     if crate::editor::mark_jump::is_local_mark(target) {
         editor.local_mark(target)
     } else if matches!(target, '\'' | '`') {
@@ -120,33 +137,6 @@ fn resolve_mark(editor: &Editor, target: char) -> Option<(usize, usize)> {
         // Global marks (A-Z) involve file switching.
         None
     }
-}
-
-/// Handle mark motions with a pending operator (d'a, d`a, y'a, y`a, c'a, c`a).
-///
-/// `line_wise` = true for `'` (line-wise), false for `` ` `` (character-wise).
-fn handle_mark_operator(
-    editor: &mut Editor,
-    target: char,
-    operator: Option<Operator>,
-    line_wise: bool,
-) -> Result<()> {
-    let Some(op) = operator else {
-        return Ok(());
-    };
-    let Some((mark_line, mark_col)) = resolve_mark(editor, target) else {
-        return Ok(());
-    };
-
-    // Vim treats backtick mark motions as exclusive.
-    let reach = if line_wise {
-        Reach::Linewise
-    } else {
-        Reach::Exclusive
-    };
-    let cursor_before = editor.cursor_position();
-    let target = CursorPos::new(mark_line, GraphemeCol(mark_col));
-    apply_between(editor, op, cursor_before, target, reach)
 }
 
 fn handle_jump_mark_line(editor: &mut Editor, target: char) {
@@ -196,54 +186,24 @@ fn handle_char_find(
     count: usize,
     operator: Option<Operator>,
 ) -> Result<()> {
-    let start = editor.cursor_position();
+    if let Some(op) = operator {
+        return apply_motion_operator(
+            editor,
+            op,
+            Motion::CharFind {
+                target,
+                forward: motion.is_forward(),
+                till: motion.is_till(),
+            },
+            count,
+        );
+    }
 
     let moved = motion.execute(editor.buffer_mut(), target, count);
-    if !moved {
-        return Ok(());
+    if moved {
+        // Store for ; and , repeat
+        editor.set_last_find(target, motion.find_type(), motion.direction());
     }
-
-    // Store for ; and , repeat
-    editor.set_last_find(target, motion.find_type(), motion.direction());
-
-    let Some(op) = operator else {
-        return Ok(());
-    };
-
-    let end = editor.cursor_position();
-
-    // Operators other than delete/change/yank work on the generic range.
-    if !matches!(op, Operator::Delete | Operator::Change | Operator::Yank) {
-        editor
-            .buffer_mut()
-            .cursor_mut()
-            .set_position(start.line, start.col);
-        let reach = if motion.is_backward() {
-            Reach::Exclusive
-        } else {
-            Reach::Inclusive
-        };
-        return apply_between(editor, op, start, end, reach);
-    }
-
-    // For backward motions the cursor moved before start, so swap the range.
-    // Backward F/T are EXCLUSIVE in vim: the original cursor character is
-    // not part of the operated range (dFx on `axbc` with cursor on `c`
-    // leaves `ac`, not `a`) — OV-00288.
-    let range = if motion.is_backward() {
-        OperatorRange::exclusive((end.line, end.col.0), (start.line, start.col.0))
-    } else {
-        OperatorRange::inclusive(start, end)
-    };
-
-    let repeat = RepeatAction::DeleteCharMotion {
-        target,
-        forward: motion.is_forward(),
-        till: motion.is_till(),
-        count,
-    };
-
-    apply_charwise_operator(editor, op, start, range, Some(repeat));
     Ok(())
 }
 
@@ -251,85 +211,21 @@ fn handle_char_find(
 // Operator application
 // ---------------------------------------------------------------------------
 
-/// Delete phase for a change that cannot be repeated (its motion is a mark,
-/// which the change itself consumes): replaying it does nothing.
-pub(super) fn unrepeatable_delete() -> RepeatAction {
-    RepeatAction::DeleteCharMotion {
-        target: '\0',
-        forward: true,
-        till: false,
-        count: 1,
-    }
-}
-
-/// A character-wise text range for operator application.
-/// Stored as grapheme-space `(line, col)` pairs; `apply_charwise_operator`
-/// converts to char space against the live line text (OV-00299).
-pub(super) struct OperatorRange {
-    start: (usize, usize),
-    /// The end column, always stored as exclusive (one past last char to affect).
-    end_col_exclusive: (usize, usize),
-}
-
-impl OperatorRange {
-    /// Inclusive range — the end position is the last character to include.
-    /// Used by f/t motions where the cursor lands *on* the target.
-    fn inclusive(start: CursorPos, end: CursorPos) -> Self {
-        Self {
-            start: (start.line, start.col.0),
-            end_col_exclusive: (end.line, end.col.0.saturating_add(1)),
-        }
-    }
-
-    /// Exclusive range — the end position is already one past the last character.
-    /// Used by backtick mark motions. Accepts grapheme-space tuples directly
-    /// because the backtick-mark caller still works in raw usize cols.
-    pub(super) fn exclusive(start: (usize, usize), end: (usize, usize)) -> Self {
-        Self {
-            start,
-            end_col_exclusive: end,
-        }
-    }
-}
-
-/// Applies a character-wise operator (delete/change/yank) to a range.
-///
-/// `repeat` controls the `.` repeat action: `Some(action)` sets it on
-/// delete, or wraps it in `PendingChangeRepeat` on change. `None` skips
-/// repeat registration (used by mark operators).
+/// Applies a character-wise operator (delete/change/yank) to a normalized `MotionRange`.
 pub(super) fn apply_charwise_operator(
     editor: &mut Editor,
     operator: Operator,
     cursor_before: CursorPos,
-    range: OperatorRange,
-    repeat: Option<RepeatAction>,
+    range: MotionRange,
 ) {
-    let (start_line, start_col) = range.start;
-    let (end_line, end_col_raw) = range.end_col_exclusive;
-
-    // Range tuples are grapheme-space. Clamp the end to the line's grapheme
-    // count, then convert both endpoints to char space against their lines
-    // so multi-char graphemes are operated on whole (OV-00299).
-    let start_text = editor
-        .buffer()
-        .line_text(start_line)
-        .unwrap_or_default()
-        .to_string();
-    let end_text = editor
-        .buffer()
-        .line_text(end_line)
-        .unwrap_or_default()
-        .to_string();
-    let end_col = end_col_raw.min(crate::unicode::grapheme_count(&end_text));
-    let start_char_col = crate::unicode::grapheme_to_char_col(&start_text, GraphemeCol(start_col));
-    let end_char_col = crate::unicode::grapheme_to_char_col(&end_text, GraphemeCol(end_col));
+    let (start_line, start_char_col) = range.start;
+    let (end_line, end_char_col) = range.end;
 
     match operator {
         Operator::Delete => {
             let (deleted, edits) = editor.buffer_mut().record(|buf| {
                 let d = buf.delete_range(start_line, start_char_col, end_line, end_char_col);
-                buf.cursor_mut()
-                    .set_position(start_line, GraphemeCol(start_col));
+                buf.set_cursor_char_col(start_line, start_char_col);
                 buf.validate_cursor_position();
                 d
             });
@@ -340,17 +236,13 @@ pub(super) fn apply_charwise_operator(
                     editor.delete_to_register_with_type(deleted, RegisterType::Character);
                 }
                 editor.push_recorded_undo(edits, cursor_before, cursor_after);
-                if let Some(action) = repeat {
-                    editor.set_repeat_action(action);
-                }
             }
         }
         Operator::Change => {
             let register = editor.pending_register();
             let (deleted, edits) = editor.buffer_mut().record(|buf| {
                 let d = buf.delete_range(start_line, start_char_col, end_line, end_char_col);
-                buf.cursor_mut()
-                    .set_position(start_line, GraphemeCol(start_col));
+                buf.set_cursor_char_col(start_line, start_char_col);
                 d
             });
             let delete_token = if !edits.is_empty() {
@@ -369,7 +261,7 @@ pub(super) fn apply_charwise_operator(
                 .change_manager_mut()
                 .last_repeat_register = register;
             editor.set_pending_change_repeat(PendingChangeRepeat {
-                delete_action: repeat.unwrap_or_else(unrepeatable_delete),
+                delete_action: None,
                 linewise: false,
                 delete_token,
             });
@@ -377,32 +269,34 @@ pub(super) fn apply_charwise_operator(
             editor.set_mode(Mode::Insert);
         }
         Operator::Yank => {
-            let start_char = editor.buffer().rope().line_to_char(start_line) + start_char_col.0;
-            let end_char = editor.buffer().rope().line_to_char(end_line) + end_char_col.0;
-            if end_char > start_char {
-                let yanked = editor
-                    .buffer()
-                    .rope()
-                    .slice(start_char..end_char)
-                    .to_string();
+            let yanked = editor.buffer().yank_motion_range(range);
+            let start_col = editor
+                .buffer()
+                .line_index(start_line)
+                .char_to_grapheme(start_char_col);
+            let end_col = editor
+                .buffer()
+                .line_index(end_line)
+                .char_to_grapheme(end_char_col);
+            if !yanked.is_empty() {
                 editor.yank_to_register_with_type(yanked, RegisterType::Character);
                 editor.set_yank_flash_range(
                     start_line,
-                    GraphemeCol(start_col),
+                    start_col,
                     end_line,
-                    GraphemeCol(end_col.saturating_sub(1)),
+                    GraphemeCol(end_col.0.saturating_sub(1)),
                 );
             }
             editor
                 .buffer_mut()
                 .cursor_mut()
-                .set_position(start_line, GraphemeCol(start_col));
+                .set_position(start_line, start_col);
         }
         _ => {}
     }
 }
 
-/// Applies a line-wise operator (delete/change/yank) to a range of lines.
+/// Applies a line-wise delete or yank operator to inclusive lines `start_line..=end_line`.
 pub(super) fn apply_linewise_operator(
     editor: &mut Editor,
     operator: Operator,
@@ -436,47 +330,6 @@ pub(super) fn apply_linewise_operator(
             }
             editor.yank_to_register_with_type(yanked, RegisterType::Line);
             editor.set_yank_flash_lines(start_line, end_line);
-        }
-        Operator::Change => {
-            editor
-                .buffer_mut()
-                .cursor_mut()
-                .set_position(start_line, GraphemeCol(0));
-
-            let indent = editor
-                .buffer()
-                .line_text(start_line)
-                .map(|l| {
-                    l.chars()
-                        .take_while(|c| c.is_whitespace() && *c != '\n')
-                        .collect::<String>()
-                })
-                .unwrap_or_default();
-
-            let deleted = editor.record_operation(
-                |buf| {
-                    let d = buf.delete_lines(line_count);
-                    buf.insert_text_at(
-                        start_line,
-                        crate::unicode::CharCol::ZERO,
-                        &format!("{}\n", indent),
-                    );
-                    buf.cursor_mut()
-                        .set_position(start_line, GraphemeCol(indent.len()));
-                    d
-                },
-                None,
-            );
-            if !deleted.is_empty() {
-                editor.delete_to_register_with_type(deleted, RegisterType::Line);
-            }
-            editor.set_pending_change_repeat(PendingChangeRepeat {
-                delete_action: unrepeatable_delete(),
-                linewise: false,
-                delete_token: None,
-            });
-            editor.start_change_building(editor.cursor_position());
-            editor.set_mode(Mode::Insert);
         }
         _ => {}
     }

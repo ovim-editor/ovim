@@ -23,7 +23,7 @@ use crate::{KeyCode, KeyEvent};
 use anyhow::Result;
 
 use super::super::case;
-use super::operator_motion::{apply_lines, apply_motion_operator};
+use super::operator_motion::apply_motion_operator;
 use crate::motion_range::Motion;
 
 /// The transformation behind `gu`, `gU` and `g~`.
@@ -60,6 +60,7 @@ pub fn try_handle(editor: &mut Editor, key_event: KeyEvent) -> Result<bool> {
         let motion_count = editor.count().unwrap_or(1);
         editor.set_count(operator_count.saturating_mul(motion_count));
     }
+    let explicit_count = editor.count().is_some();
     let count = editor.effective_count();
 
     // After an operator, `g` only continues as the `gg`, `gn` and `gN`
@@ -67,7 +68,16 @@ pub fn try_handle(editor: &mut Editor, key_event: KeyEvent) -> Result<bool> {
     // cancels the whole command, as in vim.
     if g_prefix {
         return match key_event.code {
-            KeyCode::Char('g') => handle_gg_motion(editor, operator, count),
+            KeyCode::Char('g') => {
+                editor.reset_input_state();
+                apply_motion_operator(
+                    editor,
+                    operator,
+                    Motion::GotoFirstLine { explicit_count },
+                    count,
+                )?;
+                Ok(true)
+            }
             // gn / gN select a search match: pending_commands applies the operator.
             KeyCode::Char('n' | 'N') => Ok(false),
             code => {
@@ -127,7 +137,14 @@ pub fn try_handle(editor: &mut Editor, key_event: KeyEvent) -> Result<bool> {
 
     // Handle G motion with operators
     if key_event.code == KeyCode::Char('G') {
-        return handle_g_motion(editor, operator, count);
+        editor.reset_input_state();
+        apply_motion_operator(
+            editor,
+            operator,
+            Motion::GotoLastLine { explicit_count },
+            count,
+        )?;
+        return Ok(true);
     }
 
     // Clear pending operator for the main match (will be restored if needed)
@@ -308,158 +325,6 @@ fn try_handle_char_motion_with_operator(
     Ok(Some(true))
 }
 
-/// Handle G motion with operator (dG, cG, yG, >G, <G, zfG)
-fn handle_g_motion(editor: &mut Editor, operator: Operator, count: usize) -> Result<bool> {
-    editor.reset_input_state();
-    let cursor = editor.buffer().cursor();
-    let cursor_before = CursorPos::new(cursor.line(), cursor.col());
-    let cursor_line = cursor.line();
-    let max_line = editor.buffer().line_count().saturating_sub(1);
-    let target_line = if editor.count().is_some() {
-        count.saturating_sub(1).min(max_line)
-    } else {
-        max_line
-    };
-
-    // Normalize so start_line <= end_line
-    let start_line = cursor_line.min(target_line);
-    let end_line = cursor_line.max(target_line);
-
-    match operator {
-        Operator::Indent => {
-            helpers::indent_lines_with_tracking(editor, start_line, end_line + 1, cursor_before)?;
-        }
-        Operator::Dedent => {
-            helpers::dedent_lines_with_tracking(editor, start_line, end_line + 1, cursor_before)?;
-        }
-        Operator::AutoIndent => {
-            let options = editor.indent_options();
-            helpers::auto_indent_lines_with_tracking(editor, start_line, end_line + 1, options)?;
-        }
-        Operator::Delete => {
-            let deleted = editor.record_operation(
-                |buf| buf.delete_to_last_line(target_line),
-                Some(RepeatAction::DeleteToLastLine { target_line }),
-            );
-            if !deleted.is_empty() {
-                editor.delete_to_register_with_type(deleted, RegisterType::Line);
-            }
-        }
-        Operator::Yank => {
-            // Yank from start_line to end_line (inclusive, line-wise).
-            // `line_text` strips terminators; re-add `\n` per line so the
-            // register stores linewise content with the standard one-`\n`-
-            // per-line shape.
-            let mut yanked = String::new();
-            for line_idx in start_line..=end_line {
-                if let Some(line) = editor.buffer().line_text(line_idx) {
-                    yanked.push_str(&line);
-                    yanked.push('\n');
-                }
-            }
-            editor.yank_to_register_with_type(yanked, RegisterType::Line);
-            editor.set_yank_flash_lines(start_line, end_line);
-            // Cursor stays at original position for yank
-        }
-        Operator::Fold => {
-            editor
-                .buffer_mut()
-                .fold_manager_mut()
-                .create_fold(start_line, end_line);
-        }
-        Operator::Change => {
-            change_lines(
-                editor,
-                start_line,
-                end_line + 1,
-                RepeatAction::DeleteToLastLine { target_line },
-            )?;
-        }
-        Operator::Lowercase | Operator::Uppercase | Operator::ToggleCase | Operator::Surround => {
-            apply_lines(editor, operator, start_line, end_line, cursor_before)?;
-        }
-    }
-
-    editor.clear_count();
-    Ok(true)
-}
-
-/// Handle gg motion with operator (dgg, ygg, cgg, >gg, <gg, zfgg, ysgg)
-fn handle_gg_motion(editor: &mut Editor, operator: Operator, count: usize) -> Result<bool> {
-    editor.reset_input_state();
-
-    let cursor_line = editor.buffer().cursor().line();
-    let cursor_before = CursorPos::new(cursor_line, editor.buffer().cursor().col());
-    let max_line = editor.buffer().line_count().saturating_sub(1);
-    let target_line = if editor.count().is_some() {
-        count.saturating_sub(1).min(max_line)
-    } else {
-        0
-    };
-
-    // Normalize so start_line <= end_line
-    let start_line = cursor_line.min(target_line);
-    let end_line = cursor_line.max(target_line);
-
-    match operator {
-        Operator::Delete => {
-            let deleted = editor.record_operation(
-                |buf| buf.delete_to_first_line(target_line),
-                Some(RepeatAction::DeleteToFirstLine { target_line }),
-            );
-            if !deleted.is_empty() {
-                editor.delete_to_register_with_type(deleted, RegisterType::Line);
-            }
-        }
-        Operator::Yank => {
-            // Yank from start_line to end_line (inclusive, line-wise).
-            // `line_text` strips terminators; re-add `\n` per line so the
-            // register stores linewise content with the standard one-`\n`-
-            // per-line shape.
-            let mut yanked = String::new();
-            for line_idx in start_line..=end_line {
-                if let Some(line) = editor.buffer().line_text(line_idx) {
-                    yanked.push_str(&line);
-                    yanked.push('\n');
-                }
-            }
-            editor.yank_to_register_with_type(yanked, RegisterType::Line);
-            editor.set_yank_flash_lines(start_line, end_line);
-            // Cursor stays at original position for yank
-        }
-        Operator::Indent => {
-            helpers::indent_lines_with_tracking(editor, start_line, end_line + 1, cursor_before)?;
-        }
-        Operator::Dedent => {
-            helpers::dedent_lines_with_tracking(editor, start_line, end_line + 1, cursor_before)?;
-        }
-        Operator::AutoIndent => {
-            let options = editor.indent_options();
-            helpers::auto_indent_lines_with_tracking(editor, start_line, end_line + 1, options)?;
-        }
-        Operator::Fold => {
-            editor
-                .buffer_mut()
-                .fold_manager_mut()
-                .create_fold(start_line, end_line);
-        }
-        Operator::Change => {
-            change_lines(
-                editor,
-                start_line,
-                end_line + 1,
-                RepeatAction::DeleteToFirstLine { target_line },
-            )?;
-        }
-        Operator::Lowercase | Operator::Uppercase | Operator::ToggleCase | Operator::Surround => {
-            apply_lines(editor, operator, start_line, end_line, cursor_before)?;
-        }
-    }
-
-    editor.clear_count();
-    Ok(true)
-}
-
 // =====================================================================
 // Individual operator handlers
 // =====================================================================
@@ -510,7 +375,7 @@ pub(super) fn change_with(
         .change_manager_mut()
         .last_repeat_register = register;
     editor.set_pending_change_repeat(PendingChangeRepeat {
-        delete_action,
+        delete_action: Some(delete_action),
         linewise: false,
         delete_token,
     });
@@ -524,7 +389,7 @@ pub(super) fn change_lines(
     editor: &mut Editor,
     start_line: usize,
     end_line: usize,
-    delete_action: RepeatAction,
+    delete_action: Option<RepeatAction>,
 ) -> Result<()> {
     let cursor_before = editor.cursor_position();
     let (deleted, edits) = editor
@@ -552,5 +417,10 @@ fn handle_cc(editor: &mut Editor, count: usize) -> Result<()> {
     let count = editor.linewise_count_over_folds(count);
     let start = editor.buffer().cursor().line();
     let end = (start + count).min(editor.buffer().line_count());
-    change_lines(editor, start, end, RepeatAction::DeleteLines { count })
+    change_lines(
+        editor,
+        start,
+        end,
+        Some(RepeatAction::DeleteLines { count }),
+    )
 }

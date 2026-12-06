@@ -8,7 +8,7 @@ use crate::repeat_action::RepeatAction;
 /// build a `RepeatAction::Change` that combines the semantic delete with
 /// the text typed during insert mode.
 pub struct PendingChangeRepeat {
-    pub delete_action: RepeatAction,
+    pub delete_action: Option<RepeatAction>,
     pub linewise: bool,
     /// Token for the delete-phase undo entry. None if the delete phase
     /// produced no edits (e.g., `C` at end of line, `s` on empty line).

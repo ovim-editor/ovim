@@ -6,7 +6,7 @@
 //! a handler per operator.
 
 use crate::editor::input::char_motion::{
-    apply_charwise_operator, apply_linewise_operator, unrepeatable_delete, OperatorRange,
+    apply_charwise_operator, apply_linewise_operator, resolve_mark,
 };
 use crate::editor::input::{case, helpers};
 use crate::editor::{CursorPos, Editor, FindDirection, Motions, Operator};
@@ -73,11 +73,17 @@ impl Motion {
             | Self::Up
             | Self::FirstNonBlankDown
             | Self::NextLine
-            | Self::PreviousLine => Reach::Linewise,
+            | Self::PreviousLine
+            | Self::GotoLastLine { .. }
+            | Self::GotoFirstLine { .. }
+            | Self::Mark {
+                line_wise: true, ..
+            } => Reach::Linewise,
             Self::WordEnd { .. }
             | Self::WordEndBackward { .. }
             | Self::LineEnd
-            | Self::MatchingBracket => Reach::Inclusive,
+            | Self::MatchingBracket
+            | Self::CharFind { forward: true, .. } => Reach::Inclusive,
             Self::ParagraphForward if Motions::paragraph_end_is_inclusive(editor.buffer()) => {
                 Reach::Inclusive
             }
@@ -228,6 +234,61 @@ impl Motion {
                 editor.set_count(count);
                 return editor.repeat_last_find(reverse);
             }
+            Self::CharFind {
+                target,
+                forward,
+                till,
+            } => {
+                let char_motion = match (forward, till) {
+                    (true, false) => crate::editor::CharMotion::Find,
+                    (true, true) => crate::editor::CharMotion::Till,
+                    (false, false) => crate::editor::CharMotion::FindBack,
+                    (false, true) => crate::editor::CharMotion::TillBack,
+                };
+                let moved = char_motion.execute(editor.buffer_mut(), target, count);
+                if moved {
+                    editor.set_last_find(target, char_motion.find_type(), char_motion.direction());
+                }
+                return moved;
+            }
+            Self::Mark { target, line_wise } => {
+                let Some((mark_line, mark_col)) = resolve_mark(editor, target) else {
+                    return false;
+                };
+                let col = if line_wise {
+                    let fnb = editor.buffer().first_non_blank_col(mark_line);
+                    editor.buffer().line_index(mark_line).char_to_grapheme(fnb)
+                } else {
+                    GraphemeCol(mark_col)
+                };
+                editor
+                    .buffer_mut()
+                    .cursor_mut()
+                    .set_position(mark_line, col);
+                return true;
+            }
+            Self::GotoLastLine { explicit_count } => {
+                let max_line = editor.buffer().line_count().saturating_sub(1);
+                let line = if explicit_count {
+                    count.saturating_sub(1).min(max_line)
+                } else {
+                    max_line
+                };
+                editor.buffer_mut().cursor_mut().set_line(line);
+                Motions::first_non_blank(editor.buffer_mut());
+                return true;
+            }
+            Self::GotoFirstLine { explicit_count } => {
+                let max_line = editor.buffer().line_count().saturating_sub(1);
+                let line = if explicit_count {
+                    count.saturating_sub(1).min(max_line)
+                } else {
+                    0
+                };
+                editor.buffer_mut().cursor_mut().set_line(line);
+                Motions::first_non_blank(editor.buffer_mut());
+                return true;
+            }
         }
         // These fail (vim beeps) when there is nowhere to go: no word before the
         // first one, no line after the last. `WordEnd` is inclusive and still
@@ -248,7 +309,7 @@ impl Motion {
 
 /// Applies `operator` over the range from the cursor to `motion`'s target. The
 /// cursor is left where the operator puts it (the start of the range).
-pub(super) fn apply_motion_operator(
+pub(in crate::editor::input) fn apply_motion_operator(
     editor: &mut Editor,
     operator: Operator,
     motion: Motion,
@@ -263,12 +324,12 @@ pub(super) fn apply_motion_operator(
     {
         if let Some((fold_start, fold_end)) = editor.closed_fold_at_cursor() {
             editor.clear_count();
-            apply_lines(editor, operator, fold_start, fold_end, start)?;
+            apply_lines(editor, operator, fold_start, fold_end, start, start)?;
             let lines = fold_end - fold_start + 1;
             if operator == Operator::Delete {
                 editor.set_repeat_action(RepeatAction::DeleteLines { count: lines });
             } else if let Some(pending) = editor.editing.pending_change_repeat.as_mut() {
-                pending.delete_action = RepeatAction::DeleteLines { count: lines };
+                pending.delete_action = Some(RepeatAction::DeleteLines { count: lines });
                 pending.linewise = true;
             }
             return Ok(());
@@ -303,7 +364,7 @@ pub(super) fn apply_motion_operator(
         // Becomes `RepeatAction::Change` with the typed text when Insert ends.
         Operator::Change => {
             if let Some(pending) = editor.editing.pending_change_repeat.as_mut() {
-                pending.delete_action = repeat;
+                pending.delete_action = Some(repeat);
             }
         }
         Operator::Yank | Operator::Fold => {}
@@ -369,7 +430,12 @@ pub(in crate::editor::input) fn apply_between(
 ) -> Result<()> {
     if reach == Reach::Linewise {
         let (first, last) = (start.line.min(target.line), start.line.max(target.line));
-        return apply_lines(editor, operator, first, last, start);
+        let anchor = if (target.line, target.col.0) < (start.line, start.col.0) {
+            target
+        } else {
+            start
+        };
+        return apply_lines(editor, operator, first, last, start, anchor);
     }
 
     let ((from_line, from_col), (to_line, mut to_col)) = {
@@ -400,12 +466,9 @@ pub(in crate::editor::input) fn apply_between(
     if range.wise == Wise::Linewise
         || (operator == Operator::Delete && delete_takes_whole_lines(buffer, &range))
     {
-        return apply_lines(editor, operator, range.start.0, range.end.0, start);
+        return apply_lines(editor, operator, range.start.0, range.end.0, start, start);
     }
-    let grapheme_col =
-        |(line, col): (usize, CharCol)| (line, buffer.line_index(line).char_to_grapheme(col).0);
-    let (from, to) = (grapheme_col(range.start), grapheme_col(range.end));
-    apply_chars(editor, operator, from, to, start)
+    apply_chars(editor, operator, range, start)
 }
 
 /// `:help d`: a delete over several lines that starts in the indent of its
@@ -430,33 +493,35 @@ fn delete_takes_whole_lines(buffer: &crate::buffer::Buffer, range: &MotionRange)
 fn apply_chars(
     editor: &mut Editor,
     operator: Operator,
-    from: (usize, usize),
-    to: (usize, usize),
+    range: MotionRange,
     cursor_before: CursorPos,
 ) -> Result<()> {
+    let grapheme_bounds = |editor: &Editor| {
+        let buffer = editor.buffer();
+        let to_grapheme =
+            |(line, col): (usize, CharCol)| (line, buffer.line_index(line).char_to_grapheme(col).0);
+        (to_grapheme(range.start), to_grapheme(range.end))
+    };
     match operator {
         Operator::Delete | Operator::Change | Operator::Yank => {
-            apply_charwise_operator(
-                editor,
-                operator,
-                cursor_before,
-                OperatorRange::exclusive(from, to),
-                None,
-            );
+            apply_charwise_operator(editor, operator, cursor_before, range);
         }
         Operator::Lowercase | Operator::Uppercase | Operator::ToggleCase => {
+            let (from, to) = grapheme_bounds(editor);
             case::change_case_range(editor, case_transform(operator), from, to);
         }
         // Indenting and folding work on the lines the range touches.
         Operator::Indent | Operator::Dedent | Operator::AutoIndent | Operator::Fold => {
+            let (from, to) = grapheme_bounds(editor);
             let last = if to.1 == 0 && to.0 > from.0 {
                 to.0 - 1
             } else {
                 to.0
             };
-            apply_lines(editor, operator, from.0, last, cursor_before)?;
+            apply_lines(editor, operator, from.0, last, cursor_before, cursor_before)?;
         }
         Operator::Surround => {
+            let (from, to) = grapheme_bounds(editor);
             super::super::surround::begin_char_range_surround(
                 editor,
                 from,
@@ -469,18 +534,24 @@ fn apply_chars(
 }
 
 /// Applies `operator` to whole lines `first..=last`.
+///
+/// `cursor_before` is the pre-command cursor recorded for undo; `anchor` is
+/// the earlier endpoint (`min(start, target)`) whose column Vim uses for yank
+/// and case cursor landing.
 pub(super) fn apply_lines(
     editor: &mut Editor,
     operator: Operator,
     first: usize,
     last: usize,
     cursor_before: CursorPos,
+    anchor: CursorPos,
 ) -> Result<()> {
     match operator {
         // As `cj`: one undo step with the text typed after it. `.` repeats
-        // only what the caller then names (a motion); `c'a` names nothing.
+        // only what the caller then names (a motion); search-backed changes
+        // leave `delete_action: None`.
         Operator::Change => {
-            super::operators::change_lines(editor, first, last + 1, unrepeatable_delete())?;
+            super::operators::change_lines(editor, first, last + 1, None)?;
             if let Some(pending) = editor.editing.pending_change_repeat.as_mut() {
                 pending.linewise = false;
             }
@@ -489,7 +560,7 @@ pub(super) fn apply_lines(
             apply_linewise_operator(editor, operator, first, last);
             if operator == Operator::Yank {
                 // A yank leaves the cursor on the first line of the range.
-                let col = cursor_before.col.0.min(
+                let col = anchor.col.0.min(
                     editor
                         .buffer()
                         .line_index(first)
@@ -541,10 +612,7 @@ pub(super) fn apply_lines(
                 (first, 0),
                 (last, last_len),
             );
-            let col = cursor_before
-                .col
-                .0
-                .min(len(editor, first).saturating_sub(1));
+            let col = anchor.col.0.min(len(editor, first).saturating_sub(1));
             editor
                 .buffer_mut()
                 .cursor_mut()

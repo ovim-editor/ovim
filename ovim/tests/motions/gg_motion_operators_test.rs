@@ -115,13 +115,12 @@ fn test_ygg_from_last_line() {
     let mut test = EditorTest::new("line 1\nline 2\nline 3");
 
     test.set_cursor(2, 0) // Move to line 3
-        .keys("ygg")
-        .press('p'); // Paste
+        .keys("ygg") // Yank lines 1-3; cursor moves to start of range (line 1)
+        .press('p'); // Paste after line 1
 
-    // Should yank all 3 lines and paste them after line 3
     assert_eq!(
         test.buffer_content(),
-        "line 1\nline 2\nline 3\nline 1\nline 2\nline 3\n"
+        "line 1\nline 1\nline 2\nline 3\nline 2\nline 3\n"
     );
 }
 
@@ -141,25 +140,24 @@ fn test_ygg_with_count() {
     let mut test = EditorTest::new("line 1\nline 2\nline 3\nline 4\nline 5");
 
     test.set_cursor(4, 0) // Move to line 5
-        .keys("y2gg") // Yank from line 5 to line 2
-        .press('p'); // Paste
+        .keys("y2gg") // Yank lines 2-5; cursor moves to start of range (line 2)
+        .press('p'); // Paste after line 2
 
-    // Should yank lines 2-5 and paste after line 5
     assert_eq!(
         test.buffer_content(),
-        "line 1\nline 2\nline 3\nline 4\nline 5\nline 2\nline 3\nline 4\nline 5\n"
+        "line 1\nline 2\nline 2\nline 3\nline 4\nline 5\nline 3\nline 4\nline 5\n"
     );
 }
 
 #[test]
-fn test_ygg_cursor_stays_at_position() {
+fn test_ygg_cursor_moves_to_start_of_range() {
     let mut test = EditorTest::new("line 1\nline 2\nline 3");
 
     test.set_cursor(2, 5) // Move to line 3, col 5
         .keys("ygg");
 
-    // Cursor should stay at original position after yank
-    test.assert_cursor(2, 5);
+    // Vim moves cursor to the start of the yanked range (line 1, first non-blank)
+    test.assert_cursor(0, 0);
     // Buffer should be unchanged
     assert_eq!(test.buffer_content(), "line 1\nline 2\nline 3\n");
 }
@@ -304,12 +302,11 @@ fn test_ygg_then_dgg() {
     let mut test = EditorTest::new("line 1\nline 2\nline 3\nline 4");
 
     test.set_cursor(2, 0) // Move to line 3
-        .keys("ygg") // Yank lines 1-3
-        .keys("dgg") // Delete lines 1-3
-        .press('p'); // Paste
+        .keys("ygg") // Yank lines 1-3; cursor moves to line 1
+        .keys("dgg") // Delete line 1 (only line 1..=1); overwrites unnamed reg
+        .press('p'); // Paste deleted line 1 after line 2
 
-    // Should have line 4, then pasted lines 1-3
-    assert_eq!(test.buffer_content(), "line 4\nline 1\nline 2\nline 3\n");
+    assert_eq!(test.buffer_content(), "line 2\nline 1\nline 3\nline 4\n");
 }
 
 // ============================================================================

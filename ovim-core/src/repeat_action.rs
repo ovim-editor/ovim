@@ -127,13 +127,6 @@ pub enum RepeatAction {
         object_type: TextObjectType,
         count: usize,
     },
-    /// df / dt / dF / dT — delete to character motion
-    DeleteCharMotion {
-        target: char,
-        forward: bool,
-        till: bool,
-        count: usize,
-    },
     /// x — delete character(s) forward
     DeleteCharForward { count: usize },
     /// X — delete character(s) backward
@@ -145,10 +138,6 @@ pub enum RepeatAction {
         search_pattern: String,
         search_forward: bool,
     },
-    /// dG — delete to last line (or target line)
-    DeleteToLastLine { target_line: usize },
-    /// dgg — delete to first line (or target line)
-    DeleteToFirstLine { target_line: usize },
     /// r — replace character(s) at cursor
     ReplaceChar { ch: char, count: usize },
     /// R — replace mode replay
@@ -255,7 +244,6 @@ impl RepeatAction {
         match &mut self {
             Self::JoinLines { count: n, .. }
             | Self::ToggleCase { count: n }
-            | Self::DeleteCharMotion { count: n, .. }
             | Self::DeleteCharForward { count: n }
             | Self::DeleteCharBackward { count: n }
             | Self::DeleteLines { count: n }
@@ -263,18 +251,24 @@ impl RepeatAction {
             | Self::PasteAfter { count: n, .. }
             | Self::PasteBefore { count: n, .. }
             | Self::InsertSession { count: n, .. }
-            | Self::OperatorMotion { count: n, .. }
             | Self::SurroundAddLine { count: n, .. }
             | Self::SurroundAddTextObject { count: n, .. }
             | Self::SurroundAddMotion { count: n, .. }
             | Self::IndentLines { line_count: n, .. }
             | Self::DedentLines { line_count: n, .. } => *n = count,
+            Self::OperatorMotion {
+                motion, count: n, ..
+            } => {
+                *n = count;
+                if let crate::motion_range::Motion::GotoLastLine { explicit_count }
+                | crate::motion_range::Motion::GotoFirstLine { explicit_count } = motion
+                {
+                    *explicit_count = true;
+                }
+            }
             Self::DeleteTextObject { count: n, .. } | Self::OpenLine { count: n, .. } => *n = count,
             Self::NumberOperation { delta } => *delta = delta.signum() * count as i64,
             Self::Change { delete, .. } => **delete = delete.as_ref().clone().with_count(count),
-            Self::DeleteToLastLine { target_line } | Self::DeleteToFirstLine { target_line } => {
-                *target_line = count.saturating_sub(1);
-            }
             // These actions currently carry geometry or a resolved text object,
             // rather than a command count.
             _ => {}
@@ -297,8 +291,6 @@ impl RepeatAction {
             Self::Change { linewise: true, .. }
             | Self::DeleteLines { .. }
             | Self::DeleteVisualLine { .. }
-            | Self::DeleteToLastLine { .. }
-            | Self::DeleteToFirstLine { .. }
             | Self::DeleteTextObject {
                 object_type: TextObjectType::Paragraph { .. },
                 ..
@@ -318,8 +310,7 @@ impl RepeatAction {
             }
             Self::Change { delete, .. } => return delete.deleted_register(edits, before),
             Self::DeleteVisualBlock { .. } | Self::VisualBlockInsert { .. } => RegisterType::Block,
-            Self::DeleteCharMotion { .. }
-            | Self::DeleteCharForward { .. }
+            Self::DeleteCharForward { .. }
             | Self::DeleteCharBackward { .. }
             | Self::DeleteSearchMatch { .. }
             | Self::DeleteVisualChar { .. }
@@ -433,14 +424,6 @@ impl RepeatAction {
             Self::DeleteTextObject { object_type, count } => {
                 buffer.delete_text_object(object_type, *count);
             }
-            Self::DeleteCharMotion {
-                target,
-                forward,
-                till,
-                count,
-            } => {
-                buffer.delete_char_motion(*target, *forward, *till, *count);
-            }
             Self::DeleteCharForward { count } => {
                 buffer.delete_chars_forward(*count);
             }
@@ -483,12 +466,6 @@ impl RepeatAction {
                     buffer.delete_range(match_line, match_col, match_line, match_end_col);
                     buffer.set_cursor_char_col(match_line, match_col);
                 }
-            }
-            Self::DeleteToLastLine { target_line } => {
-                buffer.delete_to_last_line(*target_line);
-            }
-            Self::DeleteToFirstLine { target_line } => {
-                buffer.delete_to_first_line(*target_line);
             }
             Self::ReplaceChar { ch, count } => {
                 buffer.replace_chars_at_cursor(*ch, *count);
@@ -683,26 +660,13 @@ impl RepeatAction {
                 inserted_text,
                 linewise,
             } => {
-                match delete.as_ref() {
-                    Self::DeleteTextObject { object_type, count }
-                        if object_type
-                            .resolve_for_change_counted(buffer, *count)
-                            .is_none() =>
+                if let Self::DeleteTextObject { object_type, count } = delete.as_ref() {
+                    if object_type
+                        .resolve_for_change_counted(buffer, *count)
+                        .is_none()
                     {
-                        return
+                        return;
                     }
-                    Self::DeleteCharMotion {
-                        target,
-                        forward,
-                        till,
-                        count,
-                    } if buffer
-                        .char_motion_range(*target, *forward, *till, *count)
-                        .is_none() =>
-                    {
-                        return
-                    }
-                    _ => {}
                 }
                 let line = buffer.cursor().line();
                 let col = buffer.cursor().col();
@@ -720,10 +684,6 @@ impl RepeatAction {
                     let (start, end) = match delete.as_ref() {
                         Self::DeleteLines { count } => (line, line + count),
                         Self::DeleteVisualLine { line_count } => (line, line + line_count),
-                        Self::DeleteToLastLine { target_line }
-                        | Self::DeleteToFirstLine { target_line } => {
-                            (line.min(*target_line), line.max(*target_line) + 1)
-                        }
                         Self::DeleteTextObject { object_type, count } => object_type
                             .resolve_counted(buffer, *count)
                             .map(|range| range.covered_lines(buffer))

@@ -75,7 +75,14 @@ pub fn try_handle(editor: &mut Editor, key_event: KeyEvent) -> Result<bool> {
                 // Shift the lines the object covers (`>ip`, `>i{`, `=ip`).
                 let (first, last) = range.covered_lines(editor.buffer());
                 let cursor_before = editor.cursor_position();
-                super::operator_motion::apply_lines(editor, operator, first, last, cursor_before)?;
+                super::operator_motion::apply_lines(
+                    editor,
+                    operator,
+                    first,
+                    last,
+                    cursor_before,
+                    cursor_before,
+                )?;
             }
             Operator::Surround => {
                 super::super::surround::begin_text_object_surround(
@@ -198,7 +205,7 @@ fn apply_change_operator(
             editor,
             first,
             last + 1,
-            RepeatAction::DeleteTextObject { object_type, count },
+            Some(RepeatAction::DeleteTextObject { object_type, count }),
         );
     }
 
@@ -228,7 +235,7 @@ fn apply_change_operator(
         Some(editor.push_recorded_undo(edits, cursor_before, cursor_after))
     };
     editor.set_pending_change_repeat(PendingChangeRepeat {
-        delete_action: RepeatAction::DeleteTextObject { object_type, count },
+        delete_action: Some(RepeatAction::DeleteTextObject { object_type, count }),
         linewise: false,
         delete_token,
     });

@@ -1,5 +1,6 @@
 ---
 source: ovim/tests/pending_input_characterization_test.rs
+assertion_line: 244
 expression: snapshot(operator_cases())
 ---
 dw            | d[op=Delete] w[-] => Normal (1,8) text="foo bar(baz, qux) \"str\" end\n  alpha gamma\nxdelta\n\nlast line here\n" @"="beta "
@@ -90,7 +91,7 @@ y0            | y[op=Yank] 0[-] => Normal (1,0) @"="  alpha "
 yj            | y[op=Yank] j[-] => Normal (1,8) @"="  alpha beta gamma\nxdelta\n"
 yk            | y[op=Yank] k[-] => Normal (0,8) @"="foo bar(baz, qux) \"str\" end\n  alpha beta gamma\n"
 yG            | y[op=Yank] G[-] => Normal (1,8) @"="  alpha beta gamma\nxdelta\n\nlast line here\n"
-ygg           | y[op=Yank] g[op=Yank,cmd=g] g[-] => Normal (1,8) @"="foo bar(baz, qux) \"str\" end\n  alpha beta gamma\n"
+ygg           | y[op=Yank] g[op=Yank,cmd=g] g[-] => Normal (0,0) @"="foo bar(baz, qux) \"str\" end\n  alpha beta gamma\n"
 ygn           | y[op=Yank] g[op=Yank,cmd=g] n[-] => Normal (1,8)
 yiw           | y[op=Yank] i[op=Yank,cmd=i] w[-] => Normal (1,8) @"="beta"
 yaw           | y[op=Yank] a[op=Yank,cmd=a] w[-] => Normal (1,8) @"="beta "
@@ -209,8 +210,8 @@ y:            | y[op=Yank] :[-] => Command (1,8)
 =0            | =[op=AutoIndent] 0[-] => Normal (1,0) text="foo bar(baz, qux) \"str\" end\nalpha beta gamma\nxdelta\n\nlast line here\n"
 =j            | =[op=AutoIndent] j[-] => Normal (1,0) text="foo bar(baz, qux) \"str\" end\nalpha beta gamma\nxdelta\n\nlast line here\n"
 =k            | =[op=AutoIndent] k[-] => Normal (0,0) text="foo bar(baz, qux) \"str\" end\nalpha beta gamma\nxdelta\n\nlast line here\n"
-=G            | =[op=AutoIndent] G[-] => Normal (4,0) text="foo bar(baz, qux) \"str\" end\nalpha beta gamma\nxdelta\n\nlast line here\n"
-=gg           | =[op=AutoIndent] g[op=AutoIndent,cmd=g] g[-] => Normal (1,0) text="foo bar(baz, qux) \"str\" end\nalpha beta gamma\nxdelta\n\nlast line here\n"
+=G            | =[op=AutoIndent] G[-] => Normal (1,0) text="foo bar(baz, qux) \"str\" end\nalpha beta gamma\nxdelta\n\nlast line here\n"
+=gg           | =[op=AutoIndent] g[op=AutoIndent,cmd=g] g[-] => Normal (0,0) text="foo bar(baz, qux) \"str\" end\nalpha beta gamma\nxdelta\n\nlast line here\n"
 =gn           | =[op=AutoIndent] g[op=AutoIndent,cmd=g] n[-] => Normal (1,8)
 =iw           | =[op=AutoIndent] i[op=AutoIndent,cmd=i] w[-] => Normal (1,0) text="foo bar(baz, qux) \"str\" end\nalpha beta gamma\nxdelta\n\nlast line here\n"
 =aw           | =[op=AutoIndent] a[op=AutoIndent,cmd=a] w[-] => Normal (1,0) text="foo bar(baz, qux) \"str\" end\nalpha beta gamma\nxdelta\n\nlast line here\n"
@@ -250,7 +251,7 @@ gu0           | g[cmd=g] u[op=Lowercase] 0[-] => Normal (1,0)
 guj           | g[cmd=g] u[op=Lowercase] j[-] => Normal (1,8)
 guk           | g[cmd=g] u[op=Lowercase] k[-] => Normal (0,8)
 guG           | g[cmd=g] u[op=Lowercase] G[-] => Normal (1,8)
-gugg          | g[cmd=g] u[op=Lowercase] g[op=Lowercase,cmd=g] g[-] => Normal (0,8)
+gugg          | g[cmd=g] u[op=Lowercase] g[op=Lowercase,cmd=g] g[-] => Normal (0,0)
 gugn          | g[cmd=g] u[op=Lowercase] g[op=Lowercase,cmd=g] n[-] => Normal (1,8)
 guiw          | g[cmd=g] u[op=Lowercase] i[op=Lowercase,cmd=i] w[-] => Normal (1,8)
 guaw          | g[cmd=g] u[op=Lowercase] a[op=Lowercase,cmd=a] w[-] => Normal (1,8)
@@ -290,7 +291,7 @@ gU0           | g[cmd=g] U[op=Uppercase] 0[-] => Normal (1,0) text="foo bar(baz,
 gUj           | g[cmd=g] U[op=Uppercase] j[-] => Normal (1,8) text="foo bar(baz, qux) \"str\" end\n  ALPHA BETA GAMMA\nXDELTA\n\nlast line here\n"
 gUk           | g[cmd=g] U[op=Uppercase] k[-] => Normal (0,8) text="FOO BAR(BAZ, QUX) \"STR\" END\n  ALPHA BETA GAMMA\nxdelta\n\nlast line here\n"
 gUG           | g[cmd=g] U[op=Uppercase] G[-] => Normal (1,8) text="foo bar(baz, qux) \"str\" end\n  ALPHA BETA GAMMA\nXDELTA\n\nLAST LINE HERE\n"
-gUgg          | g[cmd=g] U[op=Uppercase] g[op=Uppercase,cmd=g] g[-] => Normal (0,8) text="FOO BAR(BAZ, QUX) \"STR\" END\n  ALPHA BETA GAMMA\nxdelta\n\nlast line here\n"
+gUgg          | g[cmd=g] U[op=Uppercase] g[op=Uppercase,cmd=g] g[-] => Normal (0,0) text="FOO BAR(BAZ, QUX) \"STR\" END\n  ALPHA BETA GAMMA\nxdelta\n\nlast line here\n"
 gUgn          | g[cmd=g] U[op=Uppercase] g[op=Uppercase,cmd=g] n[-] => Normal (1,8)
 gUiw          | g[cmd=g] U[op=Uppercase] i[op=Uppercase,cmd=i] w[-] => Normal (1,8) text="foo bar(baz, qux) \"str\" end\n  alpha BETA gamma\nxdelta\n\nlast line here\n"
 gUaw          | g[cmd=g] U[op=Uppercase] a[op=Uppercase,cmd=a] w[-] => Normal (1,8) text="foo bar(baz, qux) \"str\" end\n  alpha BETA gamma\nxdelta\n\nlast line here\n"
@@ -330,7 +331,7 @@ g~0           | g[cmd=g] ~[op=ToggleCase] 0[-] => Normal (1,0) text="foo bar(baz
 g~j           | g[cmd=g] ~[op=ToggleCase] j[-] => Normal (1,8) text="foo bar(baz, qux) \"str\" end\n  ALPHA BETA GAMMA\nXDELTA\n\nlast line here\n"
 g~k           | g[cmd=g] ~[op=ToggleCase] k[-] => Normal (0,8) text="FOO BAR(BAZ, QUX) \"STR\" END\n  ALPHA BETA GAMMA\nxdelta\n\nlast line here\n"
 g~G           | g[cmd=g] ~[op=ToggleCase] G[-] => Normal (1,8) text="foo bar(baz, qux) \"str\" end\n  ALPHA BETA GAMMA\nXDELTA\n\nLAST LINE HERE\n"
-g~gg          | g[cmd=g] ~[op=ToggleCase] g[op=ToggleCase,cmd=g] g[-] => Normal (0,8) text="FOO BAR(BAZ, QUX) \"STR\" END\n  ALPHA BETA GAMMA\nxdelta\n\nlast line here\n"
+g~gg          | g[cmd=g] ~[op=ToggleCase] g[op=ToggleCase,cmd=g] g[-] => Normal (0,0) text="FOO BAR(BAZ, QUX) \"STR\" END\n  ALPHA BETA GAMMA\nxdelta\n\nlast line here\n"
 g~gn          | g[cmd=g] ~[op=ToggleCase] g[op=ToggleCase,cmd=g] n[-] => Normal (1,8)
 g~iw          | g[cmd=g] ~[op=ToggleCase] i[op=ToggleCase,cmd=i] w[-] => Normal (1,8) text="foo bar(baz, qux) \"str\" end\n  alpha BETA gamma\nxdelta\n\nlast line here\n"
 g~aw          | g[cmd=g] ~[op=ToggleCase] a[op=ToggleCase,cmd=a] w[-] => Normal (1,8) text="foo bar(baz, qux) \"str\" end\n  alpha BETA gamma\nxdelta\n\nlast line here\n"
@@ -569,8 +570,8 @@ zf:           | z[cmd=z] f[op=Fold] :[-] => Command (1,8)
 2y0           | 2[n=2] y[n=2,op=Yank] 0[-] => Normal (1,0) @"="  alpha "
 2yj           | 2[n=2] y[n=2,op=Yank] j[-] => Normal (1,8) @"="  alpha beta gamma\nxdelta\n\n"
 2yk           | 2[n=2] y[n=2,op=Yank] k[-] => Normal (0,8) @"="foo bar(baz, qux) \"str\" end\n  alpha beta gamma\n"
-2yG           | 2[n=2] y[n=2,op=Yank] G[-] => Normal (1,8) @"="  alpha beta gamma\n"
-2ygg          | 2[n=2] y[n=2,op=Yank] g[n=2,op=Yank,cmd=g] g[-] => Normal (1,8) @"="  alpha beta gamma\n"
+2yG           | 2[n=2] y[n=2,op=Yank] G[-] => Normal (1,2) @"="  alpha beta gamma\n"
+2ygg          | 2[n=2] y[n=2,op=Yank] g[n=2,op=Yank,cmd=g] g[-] => Normal (1,2) @"="  alpha beta gamma\n"
 2ygn          | 2[n=2] y[n=2,op=Yank] g[n=2,op=Yank,cmd=g] n[-] => Normal (1,8)
 2yiw          | 2[n=2] y[n=2,op=Yank] i[n=2,op=Yank,cmd=i] w[-] => Normal (1,8) @"="beta "
 2yaw          | 2[n=2] y[n=2,op=Yank] a[n=2,op=Yank,cmd=a] w[-] => Normal (1,8) @"="beta gamma"
@@ -729,8 +730,8 @@ zf:           | z[cmd=z] f[op=Fold] :[-] => Command (1,8)
 2gu0          | 2[n=2] g[n=2,cmd=g] u[n=2,op=Lowercase] 0[-] => Normal (1,0)
 2guj          | 2[n=2] g[n=2,cmd=g] u[n=2,op=Lowercase] j[-] => Normal (1,8)
 2guk          | 2[n=2] g[n=2,cmd=g] u[n=2,op=Lowercase] k[-] => Normal (0,8)
-2guG          | 2[n=2] g[n=2,cmd=g] u[n=2,op=Lowercase] G[-] => Normal (1,8)
-2gugg         | 2[n=2] g[n=2,cmd=g] u[n=2,op=Lowercase] g[n=2,op=Lowercase,cmd=g] g[-] => Normal (1,8)
+2guG          | 2[n=2] g[n=2,cmd=g] u[n=2,op=Lowercase] G[-] => Normal (1,2)
+2gugg         | 2[n=2] g[n=2,cmd=g] u[n=2,op=Lowercase] g[n=2,op=Lowercase,cmd=g] g[-] => Normal (1,2)
 2gugn         | 2[n=2] g[n=2,cmd=g] u[n=2,op=Lowercase] g[n=2,op=Lowercase,cmd=g] n[-] => Normal (1,8)
 2guiw         | 2[n=2] g[n=2,cmd=g] u[n=2,op=Lowercase] i[n=2,op=Lowercase,cmd=i] w[-] => Normal (1,8)
 2guaw         | 2[n=2] g[n=2,cmd=g] u[n=2,op=Lowercase] a[n=2,op=Lowercase,cmd=a] w[-] => Normal (1,8)
@@ -769,8 +770,8 @@ zf:           | z[cmd=z] f[op=Fold] :[-] => Command (1,8)
 2gU0          | 2[n=2] g[n=2,cmd=g] U[n=2,op=Uppercase] 0[-] => Normal (1,0) text="foo bar(baz, qux) \"str\" end\n  ALPHA beta gamma\nxdelta\n\nlast line here\n"
 2gUj          | 2[n=2] g[n=2,cmd=g] U[n=2,op=Uppercase] j[-] => Normal (1,8) text="foo bar(baz, qux) \"str\" end\n  ALPHA BETA GAMMA\nXDELTA\n\nlast line here\n"
 2gUk          | 2[n=2] g[n=2,cmd=g] U[n=2,op=Uppercase] k[-] => Normal (0,8) text="FOO BAR(BAZ, QUX) \"STR\" END\n  ALPHA BETA GAMMA\nxdelta\n\nlast line here\n"
-2gUG          | 2[n=2] g[n=2,cmd=g] U[n=2,op=Uppercase] G[-] => Normal (1,8) text="foo bar(baz, qux) \"str\" end\n  ALPHA BETA GAMMA\nxdelta\n\nlast line here\n"
-2gUgg         | 2[n=2] g[n=2,cmd=g] U[n=2,op=Uppercase] g[n=2,op=Uppercase,cmd=g] g[-] => Normal (1,8) text="foo bar(baz, qux) \"str\" end\n  ALPHA BETA GAMMA\nxdelta\n\nlast line here\n"
+2gUG          | 2[n=2] g[n=2,cmd=g] U[n=2,op=Uppercase] G[-] => Normal (1,2) text="foo bar(baz, qux) \"str\" end\n  ALPHA BETA GAMMA\nxdelta\n\nlast line here\n"
+2gUgg         | 2[n=2] g[n=2,cmd=g] U[n=2,op=Uppercase] g[n=2,op=Uppercase,cmd=g] g[-] => Normal (1,2) text="foo bar(baz, qux) \"str\" end\n  ALPHA BETA GAMMA\nxdelta\n\nlast line here\n"
 2gUgn         | 2[n=2] g[n=2,cmd=g] U[n=2,op=Uppercase] g[n=2,op=Uppercase,cmd=g] n[-] => Normal (1,8)
 2gUiw         | 2[n=2] g[n=2,cmd=g] U[n=2,op=Uppercase] i[n=2,op=Uppercase,cmd=i] w[-] => Normal (1,8) text="foo bar(baz, qux) \"str\" end\n  alpha BETA gamma\nxdelta\n\nlast line here\n"
 2gUaw         | 2[n=2] g[n=2,cmd=g] U[n=2,op=Uppercase] a[n=2,op=Uppercase,cmd=a] w[-] => Normal (1,8) text="foo bar(baz, qux) \"str\" end\n  alpha BETA GAMMA\nxdelta\n\nlast line here\n"
@@ -809,8 +810,8 @@ zf:           | z[cmd=z] f[op=Fold] :[-] => Command (1,8)
 2g~0          | 2[n=2] g[n=2,cmd=g] ~[n=2,op=ToggleCase] 0[-] => Normal (1,0) text="foo bar(baz, qux) \"str\" end\n  ALPHA beta gamma\nxdelta\n\nlast line here\n"
 2g~j          | 2[n=2] g[n=2,cmd=g] ~[n=2,op=ToggleCase] j[-] => Normal (1,8) text="foo bar(baz, qux) \"str\" end\n  ALPHA BETA GAMMA\nXDELTA\n\nlast line here\n"
 2g~k          | 2[n=2] g[n=2,cmd=g] ~[n=2,op=ToggleCase] k[-] => Normal (0,8) text="FOO BAR(BAZ, QUX) \"STR\" END\n  ALPHA BETA GAMMA\nxdelta\n\nlast line here\n"
-2g~G          | 2[n=2] g[n=2,cmd=g] ~[n=2,op=ToggleCase] G[-] => Normal (1,8) text="foo bar(baz, qux) \"str\" end\n  ALPHA BETA GAMMA\nxdelta\n\nlast line here\n"
-2g~gg         | 2[n=2] g[n=2,cmd=g] ~[n=2,op=ToggleCase] g[n=2,op=ToggleCase,cmd=g] g[-] => Normal (1,8) text="foo bar(baz, qux) \"str\" end\n  ALPHA BETA GAMMA\nxdelta\n\nlast line here\n"
+2g~G          | 2[n=2] g[n=2,cmd=g] ~[n=2,op=ToggleCase] G[-] => Normal (1,2) text="foo bar(baz, qux) \"str\" end\n  ALPHA BETA GAMMA\nxdelta\n\nlast line here\n"
+2g~gg         | 2[n=2] g[n=2,cmd=g] ~[n=2,op=ToggleCase] g[n=2,op=ToggleCase,cmd=g] g[-] => Normal (1,2) text="foo bar(baz, qux) \"str\" end\n  ALPHA BETA GAMMA\nxdelta\n\nlast line here\n"
 2g~gn         | 2[n=2] g[n=2,cmd=g] ~[n=2,op=ToggleCase] g[n=2,op=ToggleCase,cmd=g] n[-] => Normal (1,8)
 2g~iw         | 2[n=2] g[n=2,cmd=g] ~[n=2,op=ToggleCase] i[n=2,op=ToggleCase,cmd=i] w[-] => Normal (1,8) text="foo bar(baz, qux) \"str\" end\n  alpha BETA gamma\nxdelta\n\nlast line here\n"
 2g~aw         | 2[n=2] g[n=2,cmd=g] ~[n=2,op=ToggleCase] a[n=2,op=ToggleCase,cmd=a] w[-] => Normal (1,8) text="foo bar(baz, qux) \"str\" end\n  alpha BETA GAMMA\nxdelta\n\nlast line here\n"
@@ -1050,7 +1051,7 @@ zf:           | z[cmd=z] f[op=Fold] :[-] => Command (1,8)
 "ayj          | "[cmd="] a[reg=a] y[op=Yank,reg=a] j[-] => Normal (1,8) @"="  alpha beta gamma\nxdelta\n" @a="  alpha beta gamma\nxdelta\n"
 "ayk          | "[cmd="] a[reg=a] y[op=Yank,reg=a] k[-] => Normal (0,8) @"="foo bar(baz, qux) \"str\" end\n  alpha beta gamma\n" @a="foo bar(baz, qux) \"str\" end\n  alpha beta gamma\n"
 "ayG          | "[cmd="] a[reg=a] y[op=Yank,reg=a] G[-] => Normal (1,8) @"="  alpha beta gamma\nxdelta\n\nlast line here\n" @a="  alpha beta gamma\nxdelta\n\nlast line here\n"
-"aygg         | "[cmd="] a[reg=a] y[op=Yank,reg=a] g[op=Yank,cmd=g,reg=a] g[-] => Normal (1,8) @"="foo bar(baz, qux) \"str\" end\n  alpha beta gamma\n" @a="foo bar(baz, qux) \"str\" end\n  alpha beta gamma\n"
+"aygg         | "[cmd="] a[reg=a] y[op=Yank,reg=a] g[op=Yank,cmd=g,reg=a] g[-] => Normal (0,0) @"="foo bar(baz, qux) \"str\" end\n  alpha beta gamma\n" @a="foo bar(baz, qux) \"str\" end\n  alpha beta gamma\n"
 "aygn         | "[cmd="] a[reg=a] y[op=Yank,reg=a] g[op=Yank,cmd=g,reg=a] n[reg=a] => Normal (1,8)
 "ayiw         | "[cmd="] a[reg=a] y[op=Yank,reg=a] i[op=Yank,cmd=i,reg=a] w[-] => Normal (1,8) @"="beta" @a="beta"
 "ayaw         | "[cmd="] a[reg=a] y[op=Yank,reg=a] a[op=Yank,cmd=a,reg=a] w[-] => Normal (1,8) @"="beta " @a="beta "
@@ -1169,8 +1170,8 @@ zf:           | z[cmd=z] f[op=Fold] :[-] => Command (1,8)
 "a=0          | "[cmd="] a[reg=a] =[op=AutoIndent,reg=a] 0[reg=a] => Normal (1,0) text="foo bar(baz, qux) \"str\" end\nalpha beta gamma\nxdelta\n\nlast line here\n"
 "a=j          | "[cmd="] a[reg=a] =[op=AutoIndent,reg=a] j[reg=a] => Normal (1,0) text="foo bar(baz, qux) \"str\" end\nalpha beta gamma\nxdelta\n\nlast line here\n"
 "a=k          | "[cmd="] a[reg=a] =[op=AutoIndent,reg=a] k[reg=a] => Normal (0,0) text="foo bar(baz, qux) \"str\" end\nalpha beta gamma\nxdelta\n\nlast line here\n"
-"a=G          | "[cmd="] a[reg=a] =[op=AutoIndent,reg=a] G[reg=a] => Normal (4,0) text="foo bar(baz, qux) \"str\" end\nalpha beta gamma\nxdelta\n\nlast line here\n"
-"a=gg         | "[cmd="] a[reg=a] =[op=AutoIndent,reg=a] g[op=AutoIndent,cmd=g,reg=a] g[reg=a] => Normal (1,0) text="foo bar(baz, qux) \"str\" end\nalpha beta gamma\nxdelta\n\nlast line here\n"
+"a=G          | "[cmd="] a[reg=a] =[op=AutoIndent,reg=a] G[reg=a] => Normal (1,0) text="foo bar(baz, qux) \"str\" end\nalpha beta gamma\nxdelta\n\nlast line here\n"
+"a=gg         | "[cmd="] a[reg=a] =[op=AutoIndent,reg=a] g[op=AutoIndent,cmd=g,reg=a] g[reg=a] => Normal (0,0) text="foo bar(baz, qux) \"str\" end\nalpha beta gamma\nxdelta\n\nlast line here\n"
 "a=gn         | "[cmd="] a[reg=a] =[op=AutoIndent,reg=a] g[op=AutoIndent,cmd=g,reg=a] n[reg=a] => Normal (1,8)
 "a=iw         | "[cmd="] a[reg=a] =[op=AutoIndent,reg=a] i[op=AutoIndent,cmd=i,reg=a] w[reg=a] => Normal (1,0) text="foo bar(baz, qux) \"str\" end\nalpha beta gamma\nxdelta\n\nlast line here\n"
 "a=aw         | "[cmd="] a[reg=a] =[op=AutoIndent,reg=a] a[op=AutoIndent,cmd=a,reg=a] w[reg=a] => Normal (1,0) text="foo bar(baz, qux) \"str\" end\nalpha beta gamma\nxdelta\n\nlast line here\n"
@@ -1210,7 +1211,7 @@ zf:           | z[cmd=z] f[op=Fold] :[-] => Command (1,8)
 "aguj         | "[cmd="] a[reg=a] g[cmd=g,reg=a] u[op=Lowercase,reg=a] j[reg=a] => Normal (1,8)
 "aguk         | "[cmd="] a[reg=a] g[cmd=g,reg=a] u[op=Lowercase,reg=a] k[reg=a] => Normal (0,8)
 "aguG         | "[cmd="] a[reg=a] g[cmd=g,reg=a] u[op=Lowercase,reg=a] G[reg=a] => Normal (1,8)
-"agugg        | "[cmd="] a[reg=a] g[cmd=g,reg=a] u[op=Lowercase,reg=a] g[op=Lowercase,cmd=g,reg=a] g[reg=a] => Normal (0,8)
+"agugg        | "[cmd="] a[reg=a] g[cmd=g,reg=a] u[op=Lowercase,reg=a] g[op=Lowercase,cmd=g,reg=a] g[reg=a] => Normal (0,0)
 "agugn        | "[cmd="] a[reg=a] g[cmd=g,reg=a] u[op=Lowercase,reg=a] g[op=Lowercase,cmd=g,reg=a] n[reg=a] => Normal (1,8)
 "aguiw        | "[cmd="] a[reg=a] g[cmd=g,reg=a] u[op=Lowercase,reg=a] i[op=Lowercase,cmd=i,reg=a] w[reg=a] => Normal (1,8)
 "aguaw        | "[cmd="] a[reg=a] g[cmd=g,reg=a] u[op=Lowercase,reg=a] a[op=Lowercase,cmd=a,reg=a] w[reg=a] => Normal (1,8)
@@ -1250,7 +1251,7 @@ zf:           | z[cmd=z] f[op=Fold] :[-] => Command (1,8)
 "agUj         | "[cmd="] a[reg=a] g[cmd=g,reg=a] U[op=Uppercase,reg=a] j[reg=a] => Normal (1,8) text="foo bar(baz, qux) \"str\" end\n  ALPHA BETA GAMMA\nXDELTA\n\nlast line here\n"
 "agUk         | "[cmd="] a[reg=a] g[cmd=g,reg=a] U[op=Uppercase,reg=a] k[reg=a] => Normal (0,8) text="FOO BAR(BAZ, QUX) \"STR\" END\n  ALPHA BETA GAMMA\nxdelta\n\nlast line here\n"
 "agUG         | "[cmd="] a[reg=a] g[cmd=g,reg=a] U[op=Uppercase,reg=a] G[reg=a] => Normal (1,8) text="foo bar(baz, qux) \"str\" end\n  ALPHA BETA GAMMA\nXDELTA\n\nLAST LINE HERE\n"
-"agUgg        | "[cmd="] a[reg=a] g[cmd=g,reg=a] U[op=Uppercase,reg=a] g[op=Uppercase,cmd=g,reg=a] g[reg=a] => Normal (0,8) text="FOO BAR(BAZ, QUX) \"STR\" END\n  ALPHA BETA GAMMA\nxdelta\n\nlast line here\n"
+"agUgg        | "[cmd="] a[reg=a] g[cmd=g,reg=a] U[op=Uppercase,reg=a] g[op=Uppercase,cmd=g,reg=a] g[reg=a] => Normal (0,0) text="FOO BAR(BAZ, QUX) \"STR\" END\n  ALPHA BETA GAMMA\nxdelta\n\nlast line here\n"
 "agUgn        | "[cmd="] a[reg=a] g[cmd=g,reg=a] U[op=Uppercase,reg=a] g[op=Uppercase,cmd=g,reg=a] n[reg=a] => Normal (1,8)
 "agUiw        | "[cmd="] a[reg=a] g[cmd=g,reg=a] U[op=Uppercase,reg=a] i[op=Uppercase,cmd=i,reg=a] w[reg=a] => Normal (1,8) text="foo bar(baz, qux) \"str\" end\n  alpha BETA gamma\nxdelta\n\nlast line here\n"
 "agUaw        | "[cmd="] a[reg=a] g[cmd=g,reg=a] U[op=Uppercase,reg=a] a[op=Uppercase,cmd=a,reg=a] w[reg=a] => Normal (1,8) text="foo bar(baz, qux) \"str\" end\n  alpha BETA gamma\nxdelta\n\nlast line here\n"
@@ -1290,7 +1291,7 @@ zf:           | z[cmd=z] f[op=Fold] :[-] => Command (1,8)
 "ag~j         | "[cmd="] a[reg=a] g[cmd=g,reg=a] ~[op=ToggleCase,reg=a] j[reg=a] => Normal (1,8) text="foo bar(baz, qux) \"str\" end\n  ALPHA BETA GAMMA\nXDELTA\n\nlast line here\n"
 "ag~k         | "[cmd="] a[reg=a] g[cmd=g,reg=a] ~[op=ToggleCase,reg=a] k[reg=a] => Normal (0,8) text="FOO BAR(BAZ, QUX) \"STR\" END\n  ALPHA BETA GAMMA\nxdelta\n\nlast line here\n"
 "ag~G         | "[cmd="] a[reg=a] g[cmd=g,reg=a] ~[op=ToggleCase,reg=a] G[reg=a] => Normal (1,8) text="foo bar(baz, qux) \"str\" end\n  ALPHA BETA GAMMA\nXDELTA\n\nLAST LINE HERE\n"
-"ag~gg        | "[cmd="] a[reg=a] g[cmd=g,reg=a] ~[op=ToggleCase,reg=a] g[op=ToggleCase,cmd=g,reg=a] g[reg=a] => Normal (0,8) text="FOO BAR(BAZ, QUX) \"STR\" END\n  ALPHA BETA GAMMA\nxdelta\n\nlast line here\n"
+"ag~gg        | "[cmd="] a[reg=a] g[cmd=g,reg=a] ~[op=ToggleCase,reg=a] g[op=ToggleCase,cmd=g,reg=a] g[reg=a] => Normal (0,0) text="FOO BAR(BAZ, QUX) \"STR\" END\n  ALPHA BETA GAMMA\nxdelta\n\nlast line here\n"
 "ag~gn        | "[cmd="] a[reg=a] g[cmd=g,reg=a] ~[op=ToggleCase,reg=a] g[op=ToggleCase,cmd=g,reg=a] n[reg=a] => Normal (1,8)
 "ag~iw        | "[cmd="] a[reg=a] g[cmd=g,reg=a] ~[op=ToggleCase,reg=a] i[op=ToggleCase,cmd=i,reg=a] w[reg=a] => Normal (1,8) text="foo bar(baz, qux) \"str\" end\n  alpha BETA gamma\nxdelta\n\nlast line here\n"
 "ag~aw        | "[cmd="] a[reg=a] g[cmd=g,reg=a] ~[op=ToggleCase,reg=a] a[op=ToggleCase,cmd=a,reg=a] w[reg=a] => Normal (1,8) text="foo bar(baz, qux) \"str\" end\n  alpha BETA gamma\nxdelta\n\nlast line here\n"

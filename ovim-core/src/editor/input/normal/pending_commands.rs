@@ -774,10 +774,10 @@ fn apply_operator_to_visual_selection(editor: &mut Editor, operator: Operator) -
 
             if let Some((pattern, forward)) = search_info {
                 editor.set_pending_change_repeat(PendingChangeRepeat {
-                    delete_action: RepeatAction::DeleteSearchMatch {
+                    delete_action: Some(RepeatAction::DeleteSearchMatch {
                         search_pattern: pattern,
                         search_forward: forward,
-                    },
+                    }),
                     linewise: false,
                     delete_token,
                 });

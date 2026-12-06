@@ -14,7 +14,7 @@ mod operators;
 mod pending_commands;
 mod text_objects;
 
-pub(super) use operator_motion::{apply_between, finish_operator_search, Reach};
+pub(super) use operator_motion::{apply_motion_operator, finish_operator_search};
 
 /// A cursor motion as Normal mode runs it, for the modes that share them.
 pub(super) fn handle_motion(editor: &mut Editor, key_event: KeyEvent) -> Result<bool> {

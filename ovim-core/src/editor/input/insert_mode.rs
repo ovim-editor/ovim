@@ -127,12 +127,16 @@ pub(super) fn finish_insert_mode(editor: &mut Editor, temporary: bool) {
                 .push_change(Change::recorded(merged, cursor_before, cursor_after));
         }
 
-        // Set semantic repeat action
-        editor.set_repeat_action(RepeatAction::Change {
-            delete: Box::new(pending.delete_action),
-            inserted_text,
-            linewise: pending.linewise,
-        });
+        // Set semantic repeat action (or clear stale repeat when non-repeatable)
+        if let Some(delete_action) = pending.delete_action {
+            editor.set_repeat_action(RepeatAction::Change {
+                delete: Box::new(delete_action),
+                inserted_text,
+                linewise: pending.linewise,
+            });
+        } else {
+            editor.buffer_mut().change_manager_mut().last_repeat_action = None;
+        }
     }
 
     // For o/O insert sessions, promote dot-repeat to RepeatAction::OpenLine
@@ -930,11 +934,11 @@ mod tests {
         // Simulate a no-op change operator (e.g., C at EOL) entering insert mode,
         // then immediate <Esc> (no delete edits + no insert edits).
         editor.set_pending_change_repeat(PendingChangeRepeat {
-            delete_action: RepeatAction::OperatorMotion {
+            delete_action: Some(RepeatAction::OperatorMotion {
                 operator: crate::editor::Operator::Change,
                 motion: crate::motion_range::Motion::LineEnd,
                 count: 1,
-            },
+            }),
             linewise: false,
             delete_token: None,
         });

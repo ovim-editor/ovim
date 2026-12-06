@@ -142,7 +142,7 @@ fn handle_visual_line_change(editor: &mut Editor) -> Result<()> {
     editor.set_repeat_action(delete_action.clone());
 
     editor.set_pending_change_repeat(PendingChangeRepeat {
-        delete_action,
+        delete_action: Some(delete_action),
         linewise: true,
         delete_token,
     });
@@ -675,7 +675,7 @@ fn handle_visual_key(editor: &mut Editor, key_event: KeyEvent) -> Result<()> {
                          non-empty selections",
                     );
                 editor.set_pending_change_repeat(PendingChangeRepeat {
-                    delete_action,
+                    delete_action: Some(delete_action),
                     linewise: false,
                     delete_token,
                 });

@@ -62,6 +62,25 @@ pub enum Motion {
     FindRepeat {
         reverse: bool,
     },
+    /// `f`/`t`/`F`/`T` followed by `target`.
+    CharFind {
+        target: char,
+        forward: bool,
+        till: bool,
+    },
+    /// `'{mark}` (linewise) or `` `{mark} `` (characterwise exclusive).
+    Mark {
+        target: char,
+        line_wise: bool,
+    },
+    /// `G` / `[count]G`: last line unless an explicit count was supplied.
+    GotoLastLine {
+        explicit_count: bool,
+    },
+    /// `gg` / `[count]gg`: first line unless an explicit count was supplied.
+    GotoFirstLine {
+        explicit_count: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -531,7 +531,8 @@ fn test_equal_G() {
         test.buffer_content(),
         "{\n    line1\n    line2\n    line3\n}\n"
     );
-    test.assert_cursor(4, 0); // Cursor ends at the target line for G (the closing brace).
+    // Vim leaves the cursor on the first line of the `=G` range, like `=j` and `>G`.
+    test.assert_cursor(1, 4);
 }
 
 // ============================================================================

@@ -184,7 +184,12 @@ fn substitute_line(editor: &mut Editor) -> Result<()> {
     let count = editor.linewise_count_over_folds(editor.effective_count());
     let start = editor.buffer().cursor().line();
     let end = (start + count).min(editor.buffer().line_count());
-    super::operators::change_lines(editor, start, end, RepeatAction::DeleteLines { count })
+    super::operators::change_lines(
+        editor,
+        start,
+        end,
+        Some(RepeatAction::DeleteLines { count }),
+    )
 }
 
 /// Y - yank line
