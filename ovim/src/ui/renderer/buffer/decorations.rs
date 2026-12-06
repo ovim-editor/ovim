@@ -1,9 +1,8 @@
-//! Decoration rendering shared by both line pipelines: inline decorations
-//! (inlay hints), end-of-line virtual text placement, and row width helpers.
+//! End-of-line virtual text placement, decoration styling, and row width helpers.
 
 use crate::display::grapheme_display_width;
 use ovim_core::editor::decoration::{
-    Decoration, DecorationPlacement, DecorationStyle as DecStyle, ProjectedDecorations,
+    Decoration, DecorationStyle as DecStyle, ProjectedDecorations,
 };
 use ovim_core::editor::ProjectedDiagnostics;
 use ratatui::{
@@ -120,107 +119,6 @@ pub(super) fn truncate_line_to_width(line: &mut Line<'static>, max_width: usize)
         }
     }
     // All spans fit — nothing to truncate.
-}
-
-/// Apply inline decorations to a rendered line by splicing styled spans.
-///
-/// Decorations are inserted right-to-left (highest char_idx first) so earlier
-/// insertions don't shift the positions of later ones.
-pub(super) fn apply_inline_decorations(
-    line: &mut Line<'static>,
-    decorations: &[&Decoration],
-    char_mapping: &[usize],
-    h_offset: usize,
-    wrap: bool,
-    line_start_offset: usize,
-) {
-    if decorations.is_empty() {
-        return;
-    }
-
-    // Sort right-to-left by char_offset
-    let mut sorted: Vec<&&Decoration> = decorations.iter().collect();
-    sorted.sort_by(|a, b| {
-        let a_off = a.placement.char_offset();
-        let b_off = b.placement.char_offset();
-        b_off.cmp(&a_off) // reverse order
-    });
-
-    for dec in sorted {
-        // Derive line-relative char_idx from absolute char_offset.
-        let char_idx = match &dec.placement {
-            DecorationPlacement::Inline { char_offset } => {
-                char_offset.saturating_sub(line_start_offset)
-            }
-            _ => continue,
-        };
-
-        // Map through char_mapping (handles tab expansion)
-        let expanded_col = if char_idx < char_mapping.len() {
-            char_mapping[char_idx]
-        } else if !char_mapping.is_empty() {
-            *char_mapping.last().unwrap() + 1
-        } else {
-            char_idx
-        };
-
-        // Adjust for horizontal scroll in nowrap mode
-        let insert_col = if !wrap {
-            if expanded_col < h_offset {
-                continue;
-            }
-            expanded_col - h_offset
-        } else {
-            expanded_col
-        };
-
-        let style = decoration_to_ratatui_style(&dec.style);
-
-        // Walk spans to find insertion point, then split and insert
-        let mut char_count = 0;
-        let mut span_idx = 0;
-        let mut found = false;
-
-        while span_idx < line.spans.len() {
-            let span_chars: usize = line.spans[span_idx].content.chars().count();
-            if char_count + span_chars > insert_col {
-                let offset_in_span = insert_col - char_count;
-                let content = line.spans[span_idx].content.to_string();
-                let span_style = line.spans[span_idx].style;
-
-                let before: String = content.chars().take(offset_in_span).collect();
-                let after: String = content.chars().skip(offset_in_span).collect();
-
-                line.spans.remove(span_idx);
-                let mut insert_at = span_idx;
-                if !before.is_empty() {
-                    line.spans
-                        .insert(insert_at, Span::styled(before, span_style));
-                    insert_at += 1;
-                }
-                line.spans
-                    .insert(insert_at, Span::styled(dec.text.clone(), style));
-                insert_at += 1;
-                if !after.is_empty() {
-                    line.spans
-                        .insert(insert_at, Span::styled(after, span_style));
-                }
-                found = true;
-                break;
-            } else if char_count + span_chars == insert_col {
-                line.spans
-                    .insert(span_idx + 1, Span::styled(dec.text.clone(), style));
-                found = true;
-                break;
-            }
-            char_count += span_chars;
-            span_idx += 1;
-        }
-
-        if !found {
-            line.spans.push(Span::styled(dec.text.clone(), style));
-        }
-    }
 }
 
 /// Width of the gap (in columns) between rendered code and an EOL diagnostic.
@@ -421,37 +319,6 @@ pub(super) fn place_eol_on_line(
         overlay_eol_decoration_at_edge(line, eol_decs, text_width);
     } else {
         apply_eol_decorations(line, eol_decs, EolPlacement::Append { text_width });
-    }
-}
-
-/// Place EOL decorations across the visual rows of a wrapped line. The
-/// last row gets the diagnostic via [`place_eol_on_line`]; in centered
-/// mode every other row is clipped + padded to `render_width` so they
-/// don't bleed into the diagnostic margin.
-pub(super) fn place_eol_on_visual_rows(
-    rows: &mut [Line<'static>],
-    eol_decs: &[&Decoration],
-    text_width: usize,
-    render_width: usize,
-) {
-    if rows.is_empty() {
-        return;
-    }
-    let centered = render_width > text_width;
-    let last = rows.len() - 1;
-    for (i, row) in rows.iter_mut().enumerate() {
-        if i == last {
-            place_eol_on_line(row, eol_decs, text_width, render_width);
-        } else if centered {
-            apply_eol_decorations(
-                row,
-                &[],
-                EolPlacement::AtBoxEdge {
-                    code_box_width: text_width,
-                    render_width,
-                },
-            );
-        }
     }
 }
 

@@ -1,6 +1,6 @@
-//! The indexed-fragment pipeline: lines longer than 4096 bytes and scrolled
-//! sub-rows render from source-aware layout fragments, so every temporary
-//! string and style run is bounded by the visible rows.
+//! The unified indexed-fragment pipeline: every logical line renders from
+//! source-aware layout fragments, so temporary strings and style runs are
+//! bounded by the visible rows.
 
 use super::context::{BufferRenderContext, LineDecorations, LineFrame, RenderState};
 use super::decorations::{
@@ -28,7 +28,7 @@ use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Rendered fragments carry source coordinates, so overlays only allocate for
-/// the visible rows. The legacy line renderer remains the small-line oracle.
+/// the visible rows.
 pub(super) struct IndexedRowStyles<'a> {
     pub(super) theme: &'a Theme,
     pub(super) syntax: Vec<(Range<usize>, HighlightGroup)>,
@@ -256,9 +256,7 @@ pub(super) fn render_indexed_fragments(
                     push_indexed_span(&mut spans, &" ".repeat(fragment.cells), Style::default());
                 }
             }
-            LayoutFragmentKind::Padding => {
-                push_indexed_span(&mut spans, &fragment.text, Style::default())
-            }
+            LayoutFragmentKind::Padding => {}
             LayoutFragmentKind::Tab | LayoutFragmentKind::Control => {
                 let style = fragment
                     .source
@@ -384,7 +382,9 @@ fn indexed_visible_rows(
         let available = text_width
             .saturating_sub(usize::from(precedes))
             .saturating_sub(cut_cells);
-        extends = total.saturating_sub(actual_start) > available && (!precedes || text_width > 1);
+        extends = text_width > 0
+            && total.saturating_sub(actual_start) > available
+            && (!precedes || text_width > 1);
         content_budget = available.saturating_sub(usize::from(extends));
         vec![LayoutRow {
             index: 0,
@@ -526,13 +526,15 @@ fn indexed_diagnostics(
     diagnostics
 }
 
-/// Diff-review background tints on this line as view byte ranges.
+/// Diff-review background tints and snippet placeholder highlight on this line
+/// as view byte ranges.
 fn indexed_backgrounds(
     ctx: &BufferRenderContext<'_>,
     line_idx: usize,
     view: &IndexedView<'_>,
 ) -> Vec<(Range<usize>, Color)> {
-    ctx.diff_review_tints
+    let mut backgrounds: Vec<(Range<usize>, Color)> = ctx
+        .diff_review_tints
         .map(|state| {
             state
                 .line_tints(line_idx)
@@ -546,7 +548,21 @@ fn indexed_backgrounds(
                 })
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if let Some((hl_line, start_col, end_col)) = ctx.editor.snippet_placeholder_highlight() {
+        if hl_line == line_idx && start_col < end_col && end_col <= view.source_index.len_chars() {
+            let start = view
+                .view_index
+                .char_to_byte(view.source_char_to_view(start_col));
+            let end = view
+                .view_index
+                .char_to_byte(view.source_char_to_view(end_col));
+            if start < end {
+                backgrounds.push((start..end, Color::Rgb(62, 84, 140)));
+            }
+        }
+    }
+    backgrounds
 }
 
 /// The yank flash on this line as a view char range.
@@ -642,13 +658,14 @@ fn indexed_row_styles<'s>(
     }
 }
 
-/// Draws a long line (or a scrolled sub-row of a wrapped one) from source-aware
-/// layout fragments, computing styles only for the visible rows.
+/// Draws a logical line from source-aware layout fragments, computing styles
+/// only for the visible rows and caching stable full-line rows.
 pub(super) fn emit_indexed_line(
     ctx: &BufferRenderContext<'_>,
     state: &mut RenderState<'_>,
     line: &LineFrame<'_>,
     source_index: &Arc<LineIndex>,
+    can_cache_rows: bool,
 ) {
     let line_idx = line.line_idx;
     let line_start_char = ctx.buffer.rope().line_to_char(line_idx);
@@ -712,18 +729,26 @@ pub(super) fn emit_indexed_line(
         .map(|search| search.find_all_in_index(view.view_index))
         .unwrap_or_default();
     let styles = indexed_row_styles(ctx, line, &view, syntax, &search, links);
-    emit_indexed_rows(
+    let row_count = indexed_layout.row_count();
+    let rendered_rows = emit_indexed_rows(
         ctx,
         &mut state.out,
         line,
-        indexed_layout.row_count(),
+        row_count,
         rows,
         &styles,
         &decorations,
+        can_cache_rows,
     );
+    if let Some(cached_rows) = rendered_rows {
+        state.line_cache.put(line.cache_key, cached_rows, true);
+    }
 }
 
 /// Renders the selected layout rows into styled, padded text rows.
+/// When `capture_for_cache` is true and every visual row of the logical line
+/// was rendered, returns a clone of the emitted rows for `LineRenderCache`.
+#[allow(clippy::too_many_arguments)]
 fn emit_indexed_rows(
     ctx: &BufferRenderContext<'_>,
     out: &mut RowOutput,
@@ -732,15 +757,23 @@ fn emit_indexed_rows(
     visible: IndexedRows,
     styles: &IndexedRowStyles<'_>,
     decorations: &LineDecorations<'_>,
-) {
+    capture_for_cache: bool,
+) -> Option<Vec<Line<'static>>> {
     let text_width = ctx.text_width;
     let render_width = ctx.render_width;
     let trailing_background = ctx.trailing_background(line.line_idx);
+    let should_cache = capture_for_cache
+        && (!ctx.has_wrap || (visible.rows.len() == row_count && row_count > 0));
+    let mut cached_rows = should_cache.then(|| Vec::with_capacity(visible.rows.len()));
     for row in visible.rows {
         let mut rendered = render_indexed_fragments(&row.fragments, styles, &decorations.inline);
         if !ctx.has_wrap {
-            truncate_line_to_width(&mut rendered, visible.content_budget);
-            pad_line_to(&mut rendered, visible.content_budget);
+            if visible.precedes || visible.extends {
+                truncate_line_to_width(&mut rendered, visible.content_budget);
+            }
+            if visible.extends {
+                pad_line_to(&mut rendered, visible.content_budget);
+            }
             if visible.precedes {
                 rendered
                     .spans
@@ -763,6 +796,9 @@ fn emit_indexed_rows(
             );
         }
         ctx.pad_row(&mut rendered, trailing_background);
+        if let Some(cache_buf) = cached_rows.as_mut() {
+            cache_buf.push(rendered.clone());
+        }
         out.push_row(
             ctx,
             line.line_idx,
@@ -771,4 +807,5 @@ fn emit_indexed_rows(
             rendered,
         );
     }
+    cached_rows
 }

@@ -1,29 +1,24 @@
 //! Renders the buffer text area and its gutter.
 //!
-//! Lines run through one of two pipelines: the legacy one for lines up to
-//! 4096 bytes and the indexed-fragment one for longer lines and scrolled
-//! sub-rows.
+//! All logical lines render through the unified indexed-fragment pipeline,
+//! with per-frame caching of rendered rows for unchanged lines.
 
 mod context;
 mod decorations;
 mod diagnostic_underline;
 mod gutter;
 mod indexed;
-mod legacy;
 mod lenses;
 mod overlays;
 mod rows;
 #[cfg(test)]
 mod tests;
-mod viewport;
 
 pub use self::diagnostic_underline::set_underline_color_support;
 
 use self::context::{BufferRenderContext, RenderState};
 use self::indexed::emit_indexed_line;
-use self::legacy::emit_legacy_line;
-use self::rows::{emit_cached_line, RowOutput};
-use self::viewport::HighlightShiftBuffers;
+use self::rows::RowOutput;
 use crate::editor::Editor;
 use crate::syntax::{Theme, UiGroup};
 use ovim_core::buffer::Cursor;
@@ -101,7 +96,6 @@ pub fn render_buffer(
     // Build the visible text with syntax highlighting
     let mut state = RenderState {
         line_cache,
-        hl_shift_buffers: HighlightShiftBuffers::new(),
         out: RowOutput::default(),
     };
 
@@ -164,34 +158,36 @@ pub fn render_buffer(
     ctx.start_line
 }
 
-/// Draws one logical line into `state.out`, picking a pipeline: the indexed
-/// one for long lines and scrolled sub-rows, the cache for unchanged lines,
-/// and the legacy one for everything else.
+/// Draws one logical line into `state.out`, serving cached rows for stable
+/// unchanged lines and rendering via the indexed-fragment pipeline otherwise.
 fn render_logical_line(
     ctx: &BufferRenderContext<'_>,
     state: &mut RenderState<'_>,
     line_idx: usize,
 ) {
     let line = ctx.line_frame(line_idx);
-
-    // Long logical lines and sub-row viewports render from shared
-    // source-aware fragments. All temporary strings/style runs are
-    // bounded by the visible rows, including deeply scrolled lines.
-    let source_index = ctx.buffer.line_index(line_idx);
-    if source_index.len_bytes() > 4096 || (line_idx == ctx.start_line && ctx.top_skip > 0) {
-        emit_indexed_line(ctx, state, &line, &source_index);
-        return;
-    }
-
-    if line.is_stable {
-        if let Some(cached_line) = state.line_cache.get(&line.cache_key) {
-            let cached_line = cached_line.clone();
-            emit_cached_line(ctx, &mut state.out, &line, cached_line);
+    let can_cache_rows = line.is_stable && !(line_idx == ctx.start_line && ctx.top_skip > 0);
+    if can_cache_rows {
+        if let Some(cached_rows) = state.line_cache.get(&line.cache_key) {
+            let cached_rows = cached_rows.to_vec();
+            for (row_idx, row) in cached_rows.into_iter().enumerate() {
+                if !state.out.has_room(ctx) {
+                    break;
+                }
+                state.out.push_row(
+                    ctx,
+                    line.line_idx,
+                    ctx.has_wrap && row_idx > 0,
+                    line.diagnostics,
+                    row,
+                );
+            }
             return;
         }
     }
 
-    emit_legacy_line(ctx, state, &line);
+    let source_index = ctx.buffer.line_index(line_idx);
+    emit_indexed_line(ctx, state, &line, &source_index, can_cache_rows);
 }
 
 fn render_diff_scrollbar(frame: &mut Frame, area: Rect, total: usize, top: usize, theme: &Theme) {

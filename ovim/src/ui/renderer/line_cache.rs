@@ -78,6 +78,8 @@ pub struct LineCacheFrame {
     pub h_offset: usize,
     /// Available text width (columns)
     pub text_width: usize,
+    /// Full render width including diagnostic margin (centered mode)
+    pub render_width: usize,
     /// Whether wrap mode is enabled
     pub wrap: bool,
     /// Tab width setting
@@ -107,11 +109,11 @@ pub struct LineCacheKey {
     decoration_hash: u64,
 }
 
-/// A cached rendered line (before soft-wrap splitting).
+/// Cached rendered visual rows for a logical line.
 #[derive(Debug, Clone)]
 struct CachedLine {
-    /// The rendered styled line (pre-wrap)
-    line: Line<'static>,
+    /// The final styled, padded visual rows for this logical line.
+    rows: Vec<Line<'static>>,
     /// Whether this line had any special highlighting when cached
     /// (visual selection, search, cursorline, yank flash).
     /// Lines with transient highlighting are NOT cached because
@@ -355,12 +357,12 @@ impl LineRenderCache {
         self.reset_stats();
     }
 
-    /// Check if a rendered line is cached and still valid.
+    /// Check if a rendered line's rows are cached and still valid.
     ///
     /// Returns `None` if the line was never cached, its key no longer
     /// matches (frame or decorations changed), or the cached entry had
     /// transient highlighting.
-    pub fn get(&mut self, key: &LineCacheKey) -> Option<&Line<'static>> {
+    pub fn get(&mut self, key: &LineCacheKey) -> Option<&[Line<'static>]> {
         let Self {
             frames,
             current,
@@ -375,7 +377,7 @@ impl LineRenderCache {
         match cached {
             Some((_, cached)) => {
                 *hits += 1;
-                Some(&cached.line)
+                Some(&cached.rows)
             }
             None => {
                 *misses += 1;
@@ -384,11 +386,11 @@ impl LineRenderCache {
         }
     }
 
-    /// Store a rendered line in the cache.
+    /// Store a rendered line's visual rows in the cache.
     ///
     /// `is_stable` should be `false` for lines with transient overlays
     /// (cursor line, visual selection, search highlights, yank flash).
-    pub fn put(&mut self, key: LineCacheKey, line: Line<'static>, is_stable: bool) {
+    pub fn put(&mut self, key: LineCacheKey, rows: Vec<Line<'static>>, is_stable: bool) {
         // Evict if over capacity — keep entries near the current viewport
         // instead of clearing everything (which causes a full cache-miss storm
         // on the next frame).
@@ -404,7 +406,7 @@ impl LineRenderCache {
             entries.retain(|&idx, _| idx >= lo && idx <= hi);
         }
 
-        entries.insert(key.line_idx, (key, CachedLine { line, is_stable }));
+        entries.insert(key.line_idx, (key, CachedLine { rows, is_stable }));
     }
 }
 
@@ -413,8 +415,8 @@ mod tests {
     use super::*;
     use ratatui::text::Span;
 
-    fn make_line(text: &str) -> Line<'static> {
-        Line::from(vec![Span::raw(text.to_string())])
+    fn make_rows(text: &str) -> Vec<Line<'static>> {
+        vec![Line::from(vec![Span::raw(text.to_string())])]
     }
 
     fn test_frame(buffer_id: u64, buffer_version: usize) -> LineCacheFrame {
@@ -424,6 +426,7 @@ mod tests {
             highlight_generation: 0,
             h_offset: 0,
             text_width: 80,
+            render_width: 80,
             wrap: false,
             tab_width: 4,
             markdown_conceal: false,
@@ -441,7 +444,7 @@ mod tests {
     #[test]
     fn cache_hit() {
         let (mut cache, frame) = cache_in_frame();
-        cache.put(frame.key(0, 0), make_line("hello"), true);
+        cache.put(frame.key(0, 0), make_rows("hello"), true);
 
         assert!(cache.get(&frame.key(0, 0)).is_some());
         assert_eq!(cache.hits, 1);
@@ -454,7 +457,7 @@ mod tests {
         // semantic tokens) leave buffer_version unchanged; the frame must
         // still re-render stable lines or the screen never repaints.
         let (mut cache, frame) = cache_in_frame();
-        cache.put(frame.key(0, 0), make_line("plain"), true);
+        cache.put(frame.key(0, 0), make_rows("plain"), true);
         assert!(cache.get(&frame.key(0, 0)).is_some());
 
         let highlighted = LineCacheFrame {
@@ -465,7 +468,7 @@ mod tests {
         assert!(cache.get(&highlighted.key(0, 0)).is_none());
 
         // Same frame again: no spurious invalidation.
-        cache.put(highlighted.key(0, 0), make_line("styled"), true);
+        cache.put(highlighted.key(0, 0), make_rows("styled"), true);
         cache.begin_frame(highlighted);
         assert!(cache.get(&highlighted.key(0, 0)).is_some());
     }
@@ -473,7 +476,7 @@ mod tests {
     #[test]
     fn cache_miss_version_change() {
         let (mut cache, frame) = cache_in_frame();
-        cache.put(frame.key(0, 0), make_line("hello"), true);
+        cache.put(frame.key(0, 0), make_rows("hello"), true);
 
         let edited = test_frame(1, 2);
         cache.begin_frame(edited);
@@ -488,7 +491,7 @@ mod tests {
         let mut cache = LineRenderCache::new();
         let first = test_frame(1, 0);
         cache.begin_frame(first);
-        cache.put(first.key(0, 0), make_line("stale"), true);
+        cache.put(first.key(0, 0), make_rows("stale"), true);
 
         let second = test_frame(2, 0);
         cache.begin_frame(second);
@@ -499,7 +502,7 @@ mod tests {
     #[test]
     fn cache_miss_viewport_change() {
         let (mut cache, frame) = cache_in_frame();
-        cache.put(frame.key(0, 0), make_line("hello"), true);
+        cache.put(frame.key(0, 0), make_rows("hello"), true);
 
         let scrolled = LineCacheFrame {
             h_offset: 5,
@@ -513,7 +516,7 @@ mod tests {
     fn unstable_lines_not_cached() {
         let (mut cache, frame) = cache_in_frame();
         // Store with is_stable=false (e.g., cursor line)
-        cache.put(frame.key(0, 0), make_line("cursor"), false);
+        cache.put(frame.key(0, 0), make_rows("cursor"), false);
 
         assert!(cache.get(&frame.key(0, 0)).is_none());
     }
@@ -525,12 +528,12 @@ mod tests {
 
         // Fill cache with lines 0..10
         for i in 0..10 {
-            cache.put(frame.key(i, 0), make_line("x"), true);
+            cache.put(frame.key(i, 0), make_rows("x"), true);
         }
         assert_eq!(cache.current_lines().unwrap().len(), 10);
 
         // Insert line 8 — should evict lines far from 8 (keep 3..13)
-        cache.put(frame.key(8, 0), make_line("new"), true);
+        cache.put(frame.key(8, 0), make_rows("new"), true);
 
         // Lines near 8 should survive, line 0 should be evicted
         let entries = cache.current_lines().unwrap();
@@ -548,8 +551,8 @@ mod tests {
         // no longer invalidates the entire cache (the regression Fix #6
         // addressed).
         let (mut cache, frame) = cache_in_frame();
-        cache.put(frame.key(0, 100), make_line("a"), true);
-        cache.put(frame.key(1, 200), make_line("b"), true);
+        cache.put(frame.key(0, 100), make_rows("a"), true);
+        cache.put(frame.key(1, 200), make_rows("b"), true);
 
         // Line 0's hash changed (e.g. new diagnostic).
         assert!(cache.get(&frame.key(0, 101)).is_none());
@@ -560,7 +563,7 @@ mod tests {
     #[test]
     fn cache_miss_decoration_hash_change() {
         let (mut cache, frame) = cache_in_frame();
-        cache.put(frame.key(0, 42), make_line("x"), true);
+        cache.put(frame.key(0, 42), make_rows("x"), true);
 
         // Same line, different decoration hash — should miss.
         assert!(cache.get(&frame.key(0, 43)).is_none());
@@ -576,6 +579,7 @@ mod tests {
         let left = test_frame(1, 5);
         let right = LineCacheFrame {
             text_width: 40,
+            render_width: 40,
             ..test_frame(2, 9)
         };
         for _ in 0..3 {
@@ -583,7 +587,7 @@ mod tests {
                 cache.begin_frame(pane);
                 for line in 0..20 {
                     if cache.get(&pane.key(line, 0)).is_none() {
-                        cache.put(pane.key(line, 0), make_line("x"), true);
+                        cache.put(pane.key(line, 0), make_rows("x"), true);
                     }
                 }
             }
@@ -605,13 +609,13 @@ mod tests {
         let mut cache = LineRenderCache::new();
         let pinned = test_frame(1, 0);
         cache.begin_frame(pinned);
-        cache.put(pinned.key(0, 0), make_line("kept"), true);
+        cache.put(pinned.key(0, 0), make_rows("kept"), true);
         // Typing: a new version every frame, with the pane still rendered.
         for version in 1..=(MAX_FRAMES * 2) {
             cache.begin_frame(pinned);
             let edited = test_frame(2, version);
             cache.begin_frame(edited);
-            cache.put(edited.key(0, 0), make_line("x"), true);
+            cache.put(edited.key(0, 0), make_rows("x"), true);
         }
         assert!(cache.frames.len() <= MAX_FRAMES);
         cache.begin_frame(pinned);

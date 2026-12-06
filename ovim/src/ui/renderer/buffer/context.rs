@@ -5,7 +5,6 @@ use super::decorations::{line_decoration_cache_hash, pad_line_to, pad_line_to_st
 use super::gutter::{build_gutter_line, visible_blame_brackets, BlameRow, GutterContext};
 use super::overlays::find_matching_bracket_position;
 use super::rows::RowOutput;
-use super::viewport::HighlightShiftBuffers;
 use super::WindowRenderContext;
 use crate::editor::Editor;
 use crate::syntax::{Theme, UiGroup};
@@ -24,8 +23,6 @@ use std::sync::Arc;
 pub(super) struct AiSelectionSpan {
     pub(super) start_line: usize,
     pub(super) end_line: usize,
-    pub(super) start_col: usize,
-    pub(super) end_col: usize,
     pub(super) start_char: usize,
     pub(super) end_char: usize,
     pub(super) selection_mode: crate::mode::Mode,
@@ -57,7 +54,6 @@ pub(super) struct BufferRenderContext<'a> {
     /// meaningful under soft wrap, so it is 0 otherwise.
     pub(super) top_skip: usize,
     pub(super) h_offset: usize,
-    pub(super) wrap: bool,
     pub(super) has_wrap: bool,
     pub(super) wrap_map: Option<&'a WrapMap>,
     /// The document code-box (fixed at the layout's setting, i.e. textwidth
@@ -140,8 +136,6 @@ impl<'a> BufferRenderContext<'a> {
                 .map(|selection| AiSelectionSpan {
                     start_line: selection.start_line,
                     end_line: selection.end_line,
-                    start_col: selection.start_col,
-                    end_col: selection.end_col,
                     start_char: selection.start_char,
                     end_char: selection.end_char,
                     selection_mode: selection.selection_mode,
@@ -189,7 +183,8 @@ impl<'a> BufferRenderContext<'a> {
             highlight_generation: buffer.highlight_projection_generation(),
             h_offset,
             text_width,
-            wrap,
+            render_width,
+            wrap: has_wrap,
             tab_width,
             markdown_conceal: editor.options.markdown_conceal,
         };
@@ -253,7 +248,6 @@ impl<'a> BufferRenderContext<'a> {
             start_line,
             top_skip,
             h_offset,
-            wrap,
             has_wrap,
             wrap_map,
             text_width,
@@ -341,8 +335,7 @@ impl<'a> BufferRenderContext<'a> {
         }
     }
 
-    /// Facts about one logical line that every pipeline needs before it
-    /// chooses how to draw it.
+    /// Facts about one logical line needed before drawing it.
     pub(super) fn line_frame(&self, line_idx: usize) -> LineFrame<'_> {
         // Determine upfront if this line has transient overlays that prevent caching.
         let has_visual_on_line = self
@@ -365,13 +358,20 @@ impl<'a> BufferRenderContext<'a> {
             .ai_selection
             .map(|selection| selection.contains_line(line_idx))
             .unwrap_or(false);
+        let has_snippet_placeholder = self
+            .editor
+            .snippet_placeholder_highlight()
+            .is_some_and(|(hl_line, _, _)| hl_line == line_idx);
+        let has_diff_review = self.diff_review_tints.is_some();
         let is_stable = !has_visual_on_line
             && !is_cursor_line
             && !is_cursor_line_for_conceal
             && !has_yank_flash
             && !has_bracket
             && !has_search
-            && !has_ai_selection_on_line;
+            && !has_ai_selection_on_line
+            && !has_snippet_placeholder
+            && !has_diff_review;
 
         // Per-line decoration hash from the per-frame projection. Lets the
         // line cache invalidate only the lines whose decorations actually
@@ -384,7 +384,6 @@ impl<'a> BufferRenderContext<'a> {
         );
         LineFrame {
             line_idx,
-            has_visual_on_line,
             is_cursor_line,
             is_cursor_line_for_conceal,
             is_stable,
@@ -395,10 +394,9 @@ impl<'a> BufferRenderContext<'a> {
     }
 }
 
-/// Per-line facts shared by both line pipelines.
+/// Per-line facts shared by the line cache and the indexed renderer.
 pub(super) struct LineFrame<'a> {
     pub(super) line_idx: usize,
-    pub(super) has_visual_on_line: bool,
     /// The cursorline option is on and the cursor is on this line.
     pub(super) is_cursor_line: bool,
     /// Markdown conceal is skipped on the cursor line so editing isn't blind.
@@ -411,12 +409,9 @@ pub(super) struct LineFrame<'a> {
     pub(super) cache_key: LineCacheKey,
 }
 
-/// Mutable per-frame state threaded through the line pipelines.
+/// Mutable per-frame state threaded through line rendering.
 pub(super) struct RenderState<'a> {
     pub(super) line_cache: &'a mut LineRenderCache,
-    /// Reusable scratch buffers for shift_highlights_for_viewport — avoids
-    /// allocating two Vec<usize> per visible line per frame.
-    pub(super) hl_shift_buffers: HighlightShiftBuffers,
     pub(super) out: RowOutput,
 }
 

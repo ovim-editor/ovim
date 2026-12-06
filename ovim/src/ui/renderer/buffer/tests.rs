@@ -7,14 +7,8 @@ use super::diagnostic_underline::{
 };
 use super::gutter::line_is_in_walkthrough;
 use super::indexed::{render_indexed_fragments, resolve_indexed_syntax, IndexedRowStyles};
-use super::legacy::render_line_with_highlights;
-use super::rows::split_line_into_rows;
-use super::viewport::{
-    display_col_to_char_idx, expanded_char_to_display_col, slice_horizontal_viewport,
-};
 use super::*;
 use crate::syntax::HighlightGroup;
-use crate::ui::renderer::helpers::expand_tabs_with_mapping;
 use ratatui::{
     style::Modifier,
     text::{Line, Span},
@@ -48,37 +42,56 @@ fn plain_indexed_styles(theme: &Theme) -> IndexedRowStyles<'_> {
     }
 }
 
+fn render_indexed_line(text: &str, styles: &IndexedRowStyles<'_>) -> Line<'static> {
+    let index = ovim_core::text_index::LineIndex::from_text(text);
+    let width = text.len().max(1) * 4;
+    let geometry =
+        ovim_core::line_layout::IndexedLineLayout::new(index, width, 4, std::sync::Arc::from([]));
+    let rows = geometry.row_fragments(0..1);
+    render_indexed_fragments(&rows[0].fragments, styles, &[])
+}
+
+fn render_wrapped_rows(text: &str, width: usize) -> Vec<String> {
+    let theme = Theme::default();
+    let index = ovim_core::text_index::LineIndex::from_text(text);
+    let geometry =
+        ovim_core::line_layout::IndexedLineLayout::new(index, width, 4, std::sync::Arc::from([]));
+    let plain = plain_indexed_styles(&theme);
+    geometry
+        .row_fragments(0..geometry.row_count())
+        .iter()
+        .map(|row| {
+            let mut line = render_indexed_fragments(&row.fragments, &plain, &[]);
+            pad_line_to(&mut line, width);
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+        })
+        .collect()
+}
+
 #[test]
-fn indexed_visible_rows_match_legacy_tabs_wide_and_overlay_priority() {
+fn indexed_visible_rows_handle_tabs_wide_chars_and_overlay_priority() {
     let theme = Theme::default();
     let text = "a\t中e\u{301}yz";
     let index = ovim_core::text_index::LineIndex::from_text(text);
     let geometry =
         ovim_core::line_layout::IndexedLineLayout::new(index, 5, 4, std::sync::Arc::from([]));
-    let expanded = expand_tabs_with_mapping(text, 4);
-    let legacy = split_line_into_rows(Line::from(expanded.text), 5);
     let rows = geometry.row_fragments(0..geometry.row_count());
     let plain = plain_indexed_styles(&theme);
-    let rendered: Vec<_> = rows
+    let rendered: Vec<String> = rows
         .iter()
         .map(|row| {
             let mut line = render_indexed_fragments(&row.fragments, &plain, &[]);
             pad_line_to(&mut line, 5);
-            line
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect()
         })
         .collect();
-    let strings = |lines: &[Line<'_>]| {
-        lines
-            .iter()
-            .map(|line| {
-                line.spans
-                    .iter()
-                    .map(|span| span.content.as_ref())
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(strings(&rendered), strings(&legacy));
+    assert_eq!(rendered, vec!["a    ", "中e\u{301}yz"]);
 
     let mut styled = plain_indexed_styles(&theme);
     styled.selected = Some(1..3); // tab and CJK glyph, including split-tab spaces
@@ -220,6 +233,119 @@ fn long_nowrap_viewport_covers_the_wide_glyph_cut_by_the_left_edge() {
 }
 
 #[test]
+fn nowrap_viewport_renders_short_lines_indicators_and_zero_width() {
+    use ratatui::{backend::TestBackend, Terminal};
+    for (text, offset, width, expected) in [
+        ("hello", 0, 10, "hello     "),
+        ("hello world!", 0, 6, "hello>"),
+        ("hello world!", 3, 6, "<o wo>"),
+        ("a世b", 0, 5, "a世b "),
+        ("a世b世c", 0, 5, "a世b>"),
+        ("a世b世c", 3, 5, "<世c "),
+        ("a界b界c", 0, 3, "a >"),
+        ("a界b界c", 1, 4, "< b>"),
+        ("界word", 1, 5, "<word"),
+        ("hello", 0, 1, ">"),
+        ("hello", 3, 1, "<"),
+    ] {
+        let mut editor = Editor::with_content(text);
+        editor.options.wrap = false;
+        editor.options.cursorline = false;
+        editor.options.showmatch = false;
+        let layout = BufferLayout {
+            buffer_area: Rect::new(0, 0, width as u16, 1),
+            render_area: Rect::new(0, 0, width as u16, 1),
+            gutter_width: 0,
+            text_width: width,
+            line_num_width: 0,
+            blame_width: 0,
+            fold_width: 0,
+            scrollbar_area: None,
+        };
+        let context = WindowRenderContext {
+            scroll_offset: Some(0),
+            horizontal_offset: Some(offset),
+            ..Default::default()
+        };
+        let mut terminal = Terminal::new(TestBackend::new(width as u16, 1)).unwrap();
+        let mut cache = super::super::line_cache::LineRenderCache::new();
+        terminal
+            .draw(|frame| {
+                render_buffer(
+                    frame,
+                    &editor,
+                    &Theme::default(),
+                    &layout,
+                    &mut cache,
+                    Some(&context),
+                );
+            })
+            .unwrap();
+        let cells = terminal.backend().buffer();
+        let mut row = String::new();
+        let mut x = 0usize;
+        while x < width {
+            let sym = cells[(x as u16, 0)].symbol();
+            row.push_str(sym);
+            x += crate::display::grapheme_display_width(sym).max(1);
+        }
+        assert_eq!(row, expected, "text={text:?}, offset={offset}, width={width}");
+    }
+}
+
+#[test]
+fn nowrap_short_line_places_eol_diagnostic_adjacent_to_code() {
+    use ovim_core::editor::decoration::{decorations_from_diagnostics, DecorationSource};
+    use ratatui::{backend::TestBackend, Terminal};
+
+    let mut editor = Editor::with_content("let x = 1;\n");
+    editor.options.wrap = false;
+    editor.options.cursorline = false;
+    editor.options.showmatch = false;
+    let diag = lsp_types::Diagnostic {
+        range: lsp_types::Range::new(
+            lsp_types::Position::new(0, 4),
+            lsp_types::Position::new(0, 5),
+        ),
+        severity: Some(lsp_types::DiagnosticSeverity::ERROR),
+        message: "unused x".to_string(),
+        ..lsp_types::Diagnostic::default()
+    };
+    let rope = editor.buffer().rope().clone();
+    let version = editor.buffer().version() as u64;
+    editor.set_test_diagnostics(vec![diag.clone()]);
+    editor.decorations.replace_source(
+        DecorationSource::Diagnostic,
+        decorations_from_diagnostics(&[diag], &rope, version),
+        &rope,
+    );
+
+    let layout = BufferLayout {
+        buffer_area: Rect::new(0, 0, 50, 1),
+        render_area: Rect::new(0, 0, 50, 1),
+        gutter_width: 0,
+        text_width: 50,
+        line_num_width: 0,
+        blame_width: 0,
+        fold_width: 0,
+        scrollbar_area: None,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(50, 1)).unwrap();
+    let mut cache = super::super::line_cache::LineRenderCache::new();
+    terminal
+        .draw(|frame| {
+            render_buffer(frame, &editor, &Theme::default(), &layout, &mut cache, None);
+        })
+        .unwrap();
+    let cells = terminal.backend().buffer();
+    let row: String = (0..50).map(|x| cells[(x, 0)].symbol()).collect();
+    assert!(
+        row.starts_with("let x = 1;  ") && row.contains("unused x"),
+        "expected diagnostic adjacent to code on short nowrap line, got {row:?}"
+    );
+}
+
+#[test]
 fn long_concealed_line_uses_cached_source_mapping_for_visible_link_style() {
     use ratatui::{backend::TestBackend, Terminal};
     let mut editor = Editor::with_content(&format!(
@@ -272,111 +398,31 @@ fn long_concealed_line_uses_cached_source_mapping_for_visible_link_style() {
 }
 
 #[test]
-fn test_split_line_wide_char_at_boundary() {
+fn test_indexed_wrap_wide_char_at_boundary() {
     // Width=4, content "abc世d"
     // 'a'=1, 'b'=1, 'c'=1, '世'=2 -> doesn't fit (3+2=5 > 4), pad row 1
-    // Row 1: "abc " (padded), Row 2: "世d  " (padded)
-    let line = Line::from(vec![Span::raw("abc世d")]);
-    let rows = split_line_into_rows(line, 4);
-    assert_eq!(rows.len(), 2);
-
-    let row0_text: String = rows[0].spans.iter().map(|s| s.content.as_ref()).collect();
-    let row1_text: String = rows[1].spans.iter().map(|s| s.content.as_ref()).collect();
-    assert_eq!(row0_text, "abc ");
-    assert_eq!(row1_text, "世d "); // 世=2 + d=1 = 3, pad 1 to fill width 4
+    // Row 1: "abc " (padded), Row 2: "世d " (世=2 + d=1 + 1 space = 4)
+    let rows = render_wrapped_rows("abc世d", 4);
+    assert_eq!(rows, vec!["abc ", "世d "]);
 }
 
 #[test]
-fn test_split_line_ascii_no_wide() {
-    let line = Line::from(vec![Span::raw("abcdefgh")]);
-    let rows = split_line_into_rows(line, 4);
-    assert_eq!(rows.len(), 2);
-
-    let row0_text: String = rows[0].spans.iter().map(|s| s.content.as_ref()).collect();
-    let row1_text: String = rows[1].spans.iter().map(|s| s.content.as_ref()).collect();
-    assert_eq!(row0_text, "abcd");
-    assert_eq!(row1_text, "efgh");
+fn test_indexed_wrap_ascii_no_wide() {
+    let rows = render_wrapped_rows("abcdefgh", 4);
+    assert_eq!(rows, vec!["abcd", "efgh"]);
 }
 
 #[test]
-fn test_split_line_fits_in_one_row() {
-    let line = Line::from(vec![Span::raw("ab")]);
-    let rows = split_line_into_rows(line, 4);
-    assert_eq!(rows.len(), 1);
-
-    let text: String = rows[0].spans.iter().map(|s| s.content.as_ref()).collect();
-    assert_eq!(text, "ab  "); // padded
-}
-
-#[test]
-fn horizontal_viewport_preserves_graphemes_and_excludes_indicators_and_padding() {
-    for (line, offset, width, expected, highlighted) in [
-        ("hello", 0, 10, "hello", Some(0..5)),
-        ("hello world!", 0, 6, "hello>", Some(0..5)),
-        // The `<` covers the first visible cell: `l` (column 3) is hidden
-        // and `o` (column 4) sits one cell in, 3 columns from the left.
-        ("hello world!", 3, 6, "<o wo>", Some(1..5)),
-        ("a世b", 0, 5, "a世b", Some(0..3)),
-        ("a世b世c", 0, 5, "a世b>", Some(0..3)),
-        ("a世b世c", 3, 5, "<世c ", Some(1..3)),
-        ("a界b界c", 0, 3, "a >", Some(0..1)),
-        // A wide glyph cut by the left edge is hidden; a blank keeps the
-        // next character in its column.
-        ("a界b界c", 1, 4, "< b>", Some(2..3)),
-        ("界word", 1, 5, "<word", Some(1..5)),
-        ("hello", 0, 0, "", None),
-        ("hello", 0, 1, ">", None),
-        ("hello", 3, 1, "<", None),
-    ] {
-        let viewport = slice_horizontal_viewport(line, offset, width);
-        assert_eq!(
-            viewport.text, expected,
-            "line={line:?}, offset={offset}, width={width}"
-        );
-        assert_eq!(
-            viewport.project_range(0..usize::MAX),
-            highlighted,
-            "line={line:?}"
-        );
-    }
-}
-
-#[test]
-fn horizontal_viewport_clips_ranges_to_the_displayed_source_characters() {
-    let viewport = slice_horizontal_viewport("é word tail", 2, 6);
-    assert_eq!(viewport.text, "<ord >");
-    assert_eq!(viewport.project_range(0..2), None);
-    assert_eq!(viewport.project_range(3..5), Some(1..2));
-    assert_eq!(viewport.project_range(5..20), Some(2..5));
-    assert_eq!(viewport.project_range(8..20), None);
-}
-
-// --- Helper function tests ---
-
-#[test]
-fn test_expanded_char_to_display_col() {
-    // "a世b" → char 0='a'(width 1), char 1='世'(width 2), char 2='b'(width 1)
-    assert_eq!(expanded_char_to_display_col("a世b", 0), 0);
-    assert_eq!(expanded_char_to_display_col("a世b", 1), 1);
-    assert_eq!(expanded_char_to_display_col("a世b", 2), 3);
-}
-
-#[test]
-fn test_display_col_to_char_idx_basic() {
-    // "a世b" display cols: a=0, 世=1-2, b=3
-    assert_eq!(display_col_to_char_idx("a世b", 0), 0);
-    assert_eq!(display_col_to_char_idx("a世b", 1), 1);
-    assert_eq!(display_col_to_char_idx("a世b", 2), 1); // mid-wide → same char
-    assert_eq!(display_col_to_char_idx("a世b", 3), 2);
+fn test_indexed_wrap_fits_in_one_row() {
+    let rows = render_wrapped_rows("ab", 4);
+    assert_eq!(rows, vec!["ab  "]);
 }
 
 #[test]
 fn test_apply_eol_decorations_on_padded_wrapped_row() {
     use ovim_core::editor::decoration::*;
 
-    let base = Line::from("let x = 1;".to_string());
-    let mut rows = split_line_into_rows(base, 30);
-    let mut first = rows.remove(0);
+    let mut first = Line::from(vec![Span::raw("let x = 1;"), Span::raw(" ".repeat(20))]);
 
     let dec = Decoration {
         placement: DecorationPlacement::EndOfLine { char_offset: 0 },
@@ -403,20 +449,19 @@ fn test_apply_eol_decorations_on_padded_wrapped_row() {
     assert_eq!(display_width, 30);
 }
 
-/// Regression: under soft wrap (the default), `split_line_into_rows` pads
-/// every row to `text_width`. Measuring that padding made
-/// `place_eol_on_line` treat every short line as "full" and take the
-/// overlay branch — the diagnostic landed right-aligned at the screen
-/// edge, capped to a third of the width, far away from its code.
+/// Regression: under soft wrap (the default), rows padded to `text_width`
+/// must still measure real content width (ignoring default-styled trailing
+/// padding) so `place_eol_on_line` places diagnostics adjacent to code rather
+/// than taking the edge overlay branch.
 #[test]
 fn test_padded_wrapped_row_gets_adjacent_eol_not_edge_overlay() {
     use ovim_core::editor::decoration::*;
 
     let text_width = 60;
-    let base = Line::from("let x = 1;".to_string());
-    let mut rows = split_line_into_rows(base, text_width);
-    assert_eq!(rows.len(), 1);
-    let mut row = rows.remove(0);
+    let mut row = Line::from(vec![
+        Span::raw("let x = 1;"),
+        Span::raw(" ".repeat(text_width - 10)),
+    ]);
 
     let dec = Decoration {
         placement: DecorationPlacement::EndOfLine { char_offset: 0 },
@@ -479,10 +524,6 @@ fn test_full_content_row_still_overlays_at_edge() {
 /// OV-00329 regression: a diagnostic republish WITHOUT a buffer edit
 /// (save → cargo-check adds a second diagnostic at a new span while the
 /// top message stays the same) must change the line's render cache key.
-/// The decoration fingerprint alone — the only diagnostic-derived key
-/// component before the fix — collides in this scenario, so the cached
-/// row (with the old squiggle baked in) would be served until an
-/// edit/scroll/resize.
 #[test]
 fn test_diagnostic_republish_without_edit_changes_line_cache_key() {
     use crate::ui::renderer::line_cache::{LineCacheFrame, LineRenderCache};
@@ -553,12 +594,13 @@ fn test_diagnostic_republish_without_edit_changes_line_cache_key() {
         highlight_generation: 0,
         h_offset: 0,
         text_width: 80,
+        render_width: 80,
         wrap: false,
         tab_width: 4,
         markdown_conceal: false,
     };
     cache.begin_frame(frame);
-    cache.put(frame.key(0, h1), Line::from("row"), true);
+    cache.put(frame.key(0, h1), vec![Line::from("row")], true);
     assert!(cache.get(&frame.key(0, h1)).is_some());
     assert!(cache.get(&frame.key(0, h2)).is_none());
 }
@@ -566,14 +608,16 @@ fn test_diagnostic_republish_without_edit_changes_line_cache_key() {
 #[test]
 fn test_render_line_empty_string() {
     let theme = Theme::default();
-    let line = render_line_with_highlights(&theme, "", None, &[], &[], &[], &[], &[]);
+    let styles = plain_indexed_styles(&theme);
+    let line = render_indexed_line("", &styles);
     assert!(line.spans.is_empty());
 }
 
 #[test]
 fn test_render_line_plain_text_single_span() {
     let theme = Theme::default();
-    let line = render_line_with_highlights(&theme, "hello world", None, &[], &[], &[], &[], &[]);
+    let styles = plain_indexed_styles(&theme);
+    let line = render_indexed_line("hello world", &styles);
     // No highlights → should coalesce into one span
     assert_eq!(line.spans.len(), 1);
     assert_eq!(line.spans[0].content.as_ref(), "hello world");
@@ -582,57 +626,53 @@ fn test_render_line_plain_text_single_span() {
 #[test]
 fn test_render_line_syntax_highlight_splits_spans() {
     let theme = Theme::default();
+    let mut styles = plain_indexed_styles(&theme);
     // Highlight bytes 0..2 ("fn") as Keyword
-    let highlights = vec![(0..2, crate::syntax::HighlightGroup::Keyword)];
-    let line =
-        render_line_with_highlights(&theme, "fn main()", None, &[], &highlights, &[], &[], &[]);
-    // Should have at least 2 spans: "fn" (highlighted) and " main()" (default)
-    assert!(line.spans.len() >= 2);
+    styles.syntax = resolve_indexed_syntax(&[(0..2, HighlightGroup::Keyword)], 0..9);
+    let line = render_indexed_line("fn main()", &styles);
+    assert_eq!(line.spans.len(), 2);
     assert_eq!(line.spans[0].content.as_ref(), "fn");
+    assert_eq!(line.spans[1].content.as_ref(), " main()");
 }
 
 #[test]
 fn test_render_line_search_match_overrides_syntax() {
     let theme = Theme::default();
-    let highlights = vec![(0..5, crate::syntax::HighlightGroup::Function)];
-    // Search match on chars 0..5 ("hello")
-    let search = vec![(0, 5)];
-    let line = render_line_with_highlights(
-        &theme,
-        "hello world",
-        None,
-        &search,
-        &highlights,
-        &[],
-        &[],
-        &[],
-    );
-    // First span should be search-highlighted, not syntax-highlighted
-    assert!(line.spans.len() >= 2);
+    let mut styles = plain_indexed_styles(&theme);
+    styles.syntax = resolve_indexed_syntax(&[(0..5, HighlightGroup::Function)], 0..11);
+    styles.search = &[(0, 5)];
+    let line = render_indexed_line("hello world", &styles);
+    assert_eq!(line.spans.len(), 2);
     assert_eq!(line.spans[0].content.as_ref(), "hello");
-    // Search highlight has bg color (non-default style)
-    assert_ne!(line.spans[0].style, Style::default());
+    assert_eq!(
+        line.spans[0].style.bg,
+        Some(crate::key_convert::convert_core_color(
+            theme.get_ui_color(UiGroup::Search)
+        ))
+    );
 }
 
 #[test]
 fn test_render_line_multibyte_chars() {
     let theme = Theme::default();
-    // "aé" - 'é' is 2 bytes in UTF-8. Highlight byte range 0..1 ("a" only).
-    let highlights = vec![(0..1, crate::syntax::HighlightGroup::Keyword)];
-    let line = render_line_with_highlights(&theme, "aéb", None, &[], &highlights, &[], &[], &[]);
-    assert!(line.spans.len() >= 2);
+    let mut styles = plain_indexed_styles(&theme);
+    // "aéb" - 'é' is 2 bytes in UTF-8. Highlight byte range 0..1 ("a" only).
+    styles.syntax = resolve_indexed_syntax(&[(0..1, HighlightGroup::Keyword)], 0..4);
+    let line = render_indexed_line("aéb", &styles);
+    assert_eq!(line.spans.len(), 2);
     assert_eq!(line.spans[0].content.as_ref(), "a");
+    assert_eq!(line.spans[1].content.as_ref(), "éb");
 }
 
 #[test]
 fn test_render_line_diagnostic_underline() {
     let theme = Theme::default();
-    let diags = vec![RemappedDiagnostic::new(
+    let mut styles = plain_indexed_styles(&theme);
+    styles.diagnostics = vec![RemappedDiagnostic::new(
         0..5,
         Some(lsp_types::DiagnosticSeverity::ERROR),
     )];
-    let line = render_line_with_highlights(&theme, "error here", None, &[], &[], &diags, &[], &[]);
-    // First span should have underline modifier
+    let line = render_indexed_line("error here", &styles);
     assert!(line.spans[0]
         .style
         .add_modifier
@@ -655,23 +695,17 @@ fn a_diagnostic_underline_keeps_the_syntax_colour() {
     // The render path asks the process-wide setting; say what this test
     // draws on instead of leaving it to the environment or to test order.
     crate::ui::set_underline_color_support(Some(true));
-    let highlights = vec![(0..5, crate::syntax::HighlightGroup::Keyword)];
-    let plain =
-        render_line_with_highlights(&theme, "class Big", None, &[], &highlights, &[], &[], &[]);
-    let diags = vec![RemappedDiagnostic::new(
+    let mut plain_styles = plain_indexed_styles(&theme);
+    plain_styles.syntax = resolve_indexed_syntax(&[(0..5, HighlightGroup::Keyword)], 0..9);
+    let plain = render_indexed_line("class Big", &plain_styles);
+
+    let mut marked_styles = plain_indexed_styles(&theme);
+    marked_styles.syntax = resolve_indexed_syntax(&[(0..5, HighlightGroup::Keyword)], 0..9);
+    marked_styles.diagnostics = vec![RemappedDiagnostic::new(
         0..9,
         Some(lsp_types::DiagnosticSeverity::WARNING),
     )];
-    let marked = render_line_with_highlights(
-        &theme,
-        "class Big",
-        None,
-        &[],
-        &highlights,
-        &diags,
-        &[],
-        &[],
-    );
+    let marked = render_indexed_line("class Big", &marked_styles);
     assert_eq!(plain.spans[0].style.fg, marked.spans[0].style.fg);
 }
 
@@ -724,23 +758,26 @@ fn the_most_severe_overlapping_diagnostic_owns_the_underline() {
         RemappedDiagnostic::new(0..5, Some(lsp_types::DiagnosticSeverity::ERROR)),
     ];
     sort_most_severe_first(&mut diags);
-    let line = render_line_with_highlights(&theme, "error here", None, &[], &[], &diags, &[], &[]);
+    let mut styles = plain_indexed_styles(&theme);
+    styles.diagnostics = diags;
+    let line = render_indexed_line("error here", &styles);
     assert_eq!(line.spans[0].style.underline_color, Some(Color::Red));
 }
 
 #[test]
 fn test_render_line_most_specific_syntax_wins() {
     let theme = Theme::default();
-    // Two overlapping highlights: broad (0..10) and narrow (2..4).
-    // The narrow one should win for chars at byte positions 2-3.
-    let highlights = vec![
-        (0..10, crate::syntax::HighlightGroup::Variable),
-        (2..4, crate::syntax::HighlightGroup::Keyword),
-    ];
-    let line =
-        render_line_with_highlights(&theme, "abcdefghij", None, &[], &highlights, &[], &[], &[]);
-    // Should have 3 spans: "ab" (Variable), "cd" (Keyword), "efghij" (Variable)
-    assert!(line.spans.len() >= 3);
+    let mut styles = plain_indexed_styles(&theme);
+    styles.syntax = resolve_indexed_syntax(
+        &[
+            (0..10, HighlightGroup::Variable),
+            (2..4, HighlightGroup::Keyword),
+        ],
+        0..10,
+    );
+    let line = render_indexed_line("abcdefghij", &styles);
+    assert_eq!(line.spans.len(), 3);
     assert_eq!(line.spans[0].content.as_ref(), "ab");
     assert_eq!(line.spans[1].content.as_ref(), "cd");
+    assert_eq!(line.spans[2].content.as_ref(), "efghij");
 }
