@@ -1089,7 +1089,6 @@ fn render_preview_with_syntax(
         let super::helpers::ExpandedLine {
             text: line_text,
             byte_mapping: tab_mapping,
-            ..
         } = expand_tabs_with_mapping(line_text, 4); // Use default tab width for previews
 
         // Truncate line to fit width (line number prefix is 7 chars: "  1 | ")

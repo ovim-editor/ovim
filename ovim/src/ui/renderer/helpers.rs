@@ -1,21 +1,15 @@
 use crate::display::control_char_caret;
 use crate::editor::Editor;
 use ovim_core::unicode::GraphemeCol;
-use std::ops::Range;
 
 /// Result of expanding tabs and control characters for rendering.
-/// Carries the expanded text alongside the mappings needed to remap
-/// byte offsets, char indices, and control-char ranges from the
-/// original source text into the expanded coordinate space.
+/// Carries the expanded text alongside the byte mapping needed to remap
+/// byte offsets from the original source text into the expanded coordinate space.
 pub struct ExpandedLine {
     /// Expanded text (tabs → spaces, control chars → caret notation).
     pub text: String,
     /// Byte mapping: `byte_mapping[i] = (original_byte, expanded_byte)`.
     pub byte_mapping: Vec<(usize, usize)>,
-    /// Byte ranges in the expanded string that correspond to control characters.
-    pub control_ranges: Vec<Range<usize>>,
-    /// Char mapping: `char_mapping[original_char_idx] = expanded_char_idx`.
-    pub char_mapping: Vec<usize>,
 }
 
 /// Expands tabs and control characters for rendering.
@@ -23,16 +17,11 @@ pub fn expand_tabs_with_mapping(text: &str, tab_width: usize) -> ExpandedLine {
     let mut result = String::with_capacity(text.len() * 2);
     let mut display_col = 0;
     let mut byte_mapping = Vec::new(); // original_byte_idx -> expanded_byte_idx
-    let mut control_ranges = Vec::new();
-    let mut char_mapping = Vec::new(); // original_char_idx -> expanded_char_idx
 
     let mut expanded_byte_pos = 0;
-    let mut expanded_char_idx = 0;
 
     // Walk graphemes so tab stops after multi-scalar emoji (VS16/ZWJ
     // sequences) use the rendered width, not the sum of scalar widths.
-    // Mappings stay per-char: each char inside a copied grapheme maps to
-    // its own expanded position (graphemes are copied verbatim).
     use unicode_segmentation::UnicodeSegmentation;
     for (grapheme_start, grapheme) in text.grapheme_indices(true) {
         let mut grapheme_chars = grapheme.chars();
@@ -41,31 +30,23 @@ pub fn expand_tabs_with_mapping(text: &str, tab_width: usize) -> ExpandedLine {
 
         if is_single_char && first_char == '\t' {
             byte_mapping.push((grapheme_start, expanded_byte_pos));
-            char_mapping.push(expanded_char_idx);
             // Calculate spaces needed to reach next tab stop
             let spaces_to_add = tab_width - (display_col % tab_width);
             result.push_str(&" ".repeat(spaces_to_add));
             expanded_byte_pos += spaces_to_add;
-            expanded_char_idx += spaces_to_add;
             display_col += spaces_to_add;
         } else if is_single_char && control_char_caret(first_char).is_some() {
             let caret = control_char_caret(first_char).unwrap();
             byte_mapping.push((grapheme_start, expanded_byte_pos));
-            char_mapping.push(expanded_char_idx);
-            let start = expanded_byte_pos;
             result.push(caret[0]); // '^'
             result.push(caret[1]); // notation char
             expanded_byte_pos += 2;
-            expanded_char_idx += 2;
             display_col += 2;
-            control_ranges.push(start..expanded_byte_pos);
         } else {
             for (offset, ch) in grapheme.char_indices() {
                 byte_mapping.push((grapheme_start + offset, expanded_byte_pos));
-                char_mapping.push(expanded_char_idx);
                 result.push(ch);
                 expanded_byte_pos += ch.len_utf8();
-                expanded_char_idx += 1;
             }
             // Rendered width of the whole grapheme (emoji sequences = 2)
             display_col += crate::display::grapheme_display_width(grapheme);
@@ -74,33 +55,16 @@ pub fn expand_tabs_with_mapping(text: &str, tab_width: usize) -> ExpandedLine {
 
     // Add final mapping for end position
     byte_mapping.push((text.len(), expanded_byte_pos));
-    char_mapping.push(expanded_char_idx);
 
     ExpandedLine {
         text: result,
         byte_mapping,
-        control_ranges,
-        char_mapping,
     }
 }
 
 /// Expands tabs and control characters (simple version without mapping)
 pub fn expand_tabs(text: &str, tab_width: usize) -> String {
     expand_tabs_with_mapping(text, tab_width).text
-}
-
-/// Remaps an original char column index through the char mapping from expand_tabs_with_mapping.
-/// Returns the corresponding expanded char index.
-pub fn remap_char_col(original_col: usize, char_mapping: &[usize]) -> usize {
-    if char_mapping.is_empty() {
-        return original_col;
-    }
-    if original_col < char_mapping.len() {
-        char_mapping[original_col]
-    } else {
-        // Beyond the mapped range - use the last mapping value (sentinel)
-        *char_mapping.last().unwrap()
-    }
 }
 
 /// Converts a grapheme column (cursor.col()) to a display column.
@@ -283,75 +247,18 @@ mod tests {
 
     #[test]
     fn test_expand_tabs_basic() {
-        let ExpandedLine {
-            text,
-            control_ranges,
-            ..
-        } = expand_tabs_with_mapping("\thello", 4);
+        let ExpandedLine { text, .. } = expand_tabs_with_mapping("\thello", 4);
         assert_eq!(text, "    hello");
-        assert!(control_ranges.is_empty());
     }
 
     #[test]
     fn test_expand_control_chars() {
         // ESC (0x1B) → ^[
-        let ExpandedLine {
-            text,
-            control_ranges,
-            ..
-        } = expand_tabs_with_mapping("\x1b[31m", 4);
-        assert_eq!(text, "^[[31m");
-        assert_eq!(control_ranges.len(), 1);
-        assert_eq!(control_ranges[0], 0..2); // ^[ occupies bytes 0..2
-    }
-
-    #[test]
-    fn test_expand_nul() {
-        let ExpandedLine {
-            text,
-            control_ranges,
-            ..
-        } = expand_tabs_with_mapping("a\x00b", 4);
-        assert_eq!(text, "a^@b");
-        assert_eq!(control_ranges.len(), 1);
-        assert_eq!(control_ranges[0], 1..3); // ^@ at byte offset 1..3
-    }
-
-    #[test]
-    fn test_expand_del() {
-        let ExpandedLine {
-            text,
-            control_ranges,
-            ..
-        } = expand_tabs_with_mapping("x\x7fy", 4);
-        assert_eq!(text, "x^?y");
-        assert_eq!(control_ranges.len(), 1);
-        assert_eq!(control_ranges[0], 1..3);
-    }
-
-    #[test]
-    fn test_expand_multiple_control_chars() {
-        // "\x1b[31mred\x1b[0m" → "^[[31mred^[[0m"
-        let ExpandedLine {
-            text,
-            control_ranges,
-            ..
-        } = expand_tabs_with_mapping("\x1b[31mred\x1b[0m", 4);
-        assert_eq!(text, "^[[31mred^[[0m");
-        assert_eq!(control_ranges.len(), 2);
-        assert_eq!(control_ranges[0], 0..2); // first ^[
-        assert_eq!(control_ranges[1], 9..11); // second ^[
-    }
-
-    #[test]
-    fn test_expand_no_control_chars() {
-        let ExpandedLine {
-            text,
-            control_ranges,
-            ..
-        } = expand_tabs_with_mapping("hello world", 4);
-        assert_eq!(text, "hello world");
-        assert!(control_ranges.is_empty());
+        assert_eq!(expand_tabs("\x1b[31m", 4), "^[[31m");
+        assert_eq!(expand_tabs("a\x00b", 4), "a^@b");
+        assert_eq!(expand_tabs("x\x7fy", 4), "x^?y");
+        assert_eq!(expand_tabs("\x1b[31mred\x1b[0m", 4), "^[[31mred^[[0m");
+        assert_eq!(expand_tabs("hello world", 4), "hello world");
     }
 
     #[test]
@@ -360,7 +267,6 @@ mod tests {
         let ExpandedLine {
             text,
             byte_mapping: mapping,
-            ..
         } = expand_tabs_with_mapping("a\x01b", 4);
         assert_eq!(text, "a^Ab");
         // mapping: orig 0 → exp 0 ('a'), orig 1 → exp 1 ('\x01' → ^A), orig 2 → exp 3 ('b'), end
@@ -368,53 +274,6 @@ mod tests {
         assert_eq!(mapping[1], (1, 1));
         assert_eq!(mapping[2], (2, 3));
         assert_eq!(mapping[3], (3, 4)); // end sentinel
-    }
-
-    #[test]
-    fn test_char_mapping_with_tabs() {
-        // "\thello" with tab_width=4 → "    hello"
-        let ExpandedLine { char_mapping, .. } = expand_tabs_with_mapping("\thello", 4);
-        // original char 0 (tab) → expanded char 0 (first of 4 spaces)
-        assert_eq!(char_mapping[0], 0);
-        // original char 1 ('h') → expanded char 4
-        assert_eq!(char_mapping[1], 4);
-        // original char 2 ('e') → expanded char 5
-        assert_eq!(char_mapping[2], 5);
-        // sentinel
-        assert_eq!(char_mapping[6], 9);
-    }
-
-    #[test]
-    fn test_char_mapping_with_control_chars() {
-        // "a\x01b" → "a^Ab"
-        let ExpandedLine { char_mapping, .. } = expand_tabs_with_mapping("a\x01b", 4);
-        assert_eq!(char_mapping[0], 0); // 'a' → expanded 0
-        assert_eq!(char_mapping[1], 1); // '\x01' → expanded 1 (^A takes 2 chars)
-        assert_eq!(char_mapping[2], 3); // 'b' → expanded 3
-        assert_eq!(char_mapping[3], 4); // sentinel
-    }
-
-    #[test]
-    fn test_char_mapping_plain_text() {
-        let ExpandedLine { char_mapping, .. } = expand_tabs_with_mapping("hello", 4);
-        for (i, &mapped) in char_mapping.iter().enumerate().take(6) {
-            assert_eq!(mapped, i); // 1:1 mapping for plain text
-        }
-    }
-
-    #[test]
-    fn test_remap_char_col() {
-        let ExpandedLine { char_mapping, .. } = expand_tabs_with_mapping("\thello", 4);
-        assert_eq!(remap_char_col(0, &char_mapping), 0);
-        assert_eq!(remap_char_col(1, &char_mapping), 4);
-        assert_eq!(remap_char_col(2, &char_mapping), 5);
-        // Beyond range returns sentinel
-        assert_eq!(remap_char_col(100, &char_mapping), 9);
-    }
-
-    #[test]
-    fn test_remap_char_col_empty() {
-        assert_eq!(remap_char_col(5, &[]), 5); // passthrough for empty mapping
     }
 
     // ================================================================
