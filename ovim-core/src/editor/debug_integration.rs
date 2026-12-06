@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::dap::state::DebugState;
-use crate::dap::DapManager;
+use crate::dap::{DapManager, PendingDebugAction};
 use std::path::Path;
 
 /// What `:DebugLogpoint` / `:DebugHitCount` attach to a breakpoint.
@@ -184,6 +184,35 @@ impl Editor {
         for notice in notices {
             self.set_status_message(notice);
         }
+    }
+
+    /// Queue Hot Code Replace for a saved file when `debug_auto_reload` is
+    /// enabled and an active debug adapter advertises `supportsRedefineClasses`.
+    /// Returns `true` if an HCR request was queued.
+    pub fn maybe_auto_hcr_for_path(&mut self, path: &Path) -> bool {
+        if !self.options.debug_auto_reload
+            || !self.dap_manager.is_active()
+            || self.dap_manager.supports_redefine_classes() != Some(true)
+        {
+            return false;
+        }
+        let is_hot_reloadable = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "java" | "kt" | "kts" | "class"
+                )
+            });
+        if !is_hot_reloadable {
+            return false;
+        }
+        self.dap_manager.queue(PendingDebugAction::RedefineClasses {
+            source_files: vec![path.to_string_lossy().into_owned()],
+        });
+        self.run_pending_debug_actions();
+        true
     }
 
     /// Toggle debug panels visibility. An explicit toggle pins the panel: it

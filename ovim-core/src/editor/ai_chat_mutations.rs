@@ -343,6 +343,7 @@ impl Editor {
                 Ok(a) => self.handle_select_text(a),
                 Err(e) => e,
             },
+            "debug_breakpoint" => self.execute_debug_tool(name, args),
             _ => ToolResult::Error(format!("unknown navigation tool: {name}")),
         }
     }

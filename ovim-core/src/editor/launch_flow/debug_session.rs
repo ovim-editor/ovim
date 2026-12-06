@@ -120,19 +120,26 @@ impl Editor {
             .as_ref()
             .map(|p| p.project_root.clone())
             .unwrap_or_default();
+        let classpath = job
+            .plan
+            .as_ref()
+            .and_then(|p| p.launch.as_ref())
+            .map(|l| l.classpath.clone())
+            .filter(|cp| !cp.is_empty());
         self.log_console(
             job.run_id,
             LineKind::System,
             format!("JVM is listening on port {port}; attaching debugger"),
         );
-        self.begin_debugger(
-            job,
-            serde_json::json!({
-                "host": "127.0.0.1",
-                "port": port,
-                "projectRoot": root,
-            }),
-        );
+        let mut config = serde_json::json!({
+            "host": "127.0.0.1",
+            "port": port,
+            "projectRoot": root,
+        });
+        if let Some(cp) = classpath {
+            config["classpath"] = serde_json::json!(cp);
+        }
+        self.begin_debugger(job, config);
     }
 
     pub(super) fn poll_debug_state(&mut self, job: &mut LaunchJob) -> bool {

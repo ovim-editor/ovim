@@ -334,10 +334,13 @@ impl Editor {
             .map(|s| s.is_modified())
     }
 
-    /// Mark buffer as saved (for LSP didSave tracking)
+    /// Mark buffer as saved (for LSP didSave tracking and auto Hot Code Replace)
     pub fn mark_buffer_saved(&mut self) {
         if let Some(state) = self.document_sync_state_mut() {
             state.mark_saved();
+        }
+        if let Some(path) = self.buffer().file_path().map(std::path::PathBuf::from) {
+            self.maybe_auto_hcr_for_path(&path);
         }
     }
 }

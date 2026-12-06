@@ -27,6 +27,7 @@ mod ai_codex_auth;
 mod ai_compaction;
 mod ai_comprehension;
 mod ai_custom_diff;
+mod ai_debug_tools;
 mod ai_durable_chat;
 mod ai_editor_mcp;
 mod ai_external_agent;
@@ -338,6 +339,10 @@ pub struct EditorOptions {
     /// (nvim's `auto[:N]`). Default `auto:1`.
     pub foldcolumn: usize,
     pub foldcolumn_auto: bool,
+    /// Automatically hot-swap saved source files into an active debug session
+    /// when the debug adapter advertises `supportsRedefineClasses` (default: true).
+    /// `:set nodebug_auto_reload` or `vim.opt.debug_auto_reload = false` turns it off.
+    pub debug_auto_reload: bool,
 }
 
 impl Default for EditorOptions {
@@ -379,6 +384,7 @@ impl Default for EditorOptions {
             autocomplete_delay_ms: 40,
             foldcolumn: 1,
             foldcolumn_auto: true,
+            debug_auto_reload: true,
         }
     }
 }

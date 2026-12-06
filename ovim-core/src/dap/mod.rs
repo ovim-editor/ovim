@@ -114,7 +114,11 @@ pub enum PendingDebugAction {
         value: String,
     },
     /// Reload modified classes in the live debuggee (`redefineClasses`).
-    RedefineClasses,
+    RedefineClasses {
+        /// Optional source file paths to compile and hot-swap; empty triggers
+        /// adapter auto-discovery.
+        source_files: Vec<String>,
+    },
 }
 
 /// Central coordinator for debug sessions.
@@ -360,8 +364,8 @@ impl DapManager {
                 })
                 .err()
                 .map(|e| format!("Set variable error: {e}")),
-            A::RedefineClasses => self
-                .send(DapCommand::RedefineClasses)
+            A::RedefineClasses { source_files } => self
+                .send(DapCommand::RedefineClasses { source_files })
                 .err()
                 .map(|e| format!("Hot Code Replace error: {e}")),
         }
@@ -695,6 +699,60 @@ impl DapManager {
         self.capabilities
             .as_ref()
             .map(|c| c.supports_redefine_classes)
+    }
+
+    /// Synchronously evaluate an expression against the active debug session.
+    pub fn evaluate_sync(
+        &self,
+        expression: String,
+        frame_id: Option<u64>,
+        timeout: std::time::Duration,
+    ) -> Result<(String, Option<String>, u64), String> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        self.send(DapCommand::EvaluateSync {
+            expression,
+            frame_id,
+            reply: tx,
+        })
+        .map_err(str::to_string)?;
+        rx.recv_timeout(timeout)
+            .map_err(|_| "evaluate request timed out".to_string())?
+    }
+
+    /// Synchronously mutate a variable via standard DAP `setVariable`.
+    pub fn set_variable_sync(
+        &self,
+        variables_reference: u64,
+        name: String,
+        value: String,
+        timeout: std::time::Duration,
+    ) -> Result<types::DapSetVariableResult, String> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        self.send(DapCommand::SetVariableSync {
+            variables_reference,
+            name,
+            value,
+            reply: tx,
+        })
+        .map_err(str::to_string)?;
+        rx.recv_timeout(timeout)
+            .map_err(|_| "setVariable request timed out".to_string())?
+    }
+
+    /// Synchronously invoke capability-gated Hot Code Replace (`redefineClasses`).
+    pub fn redefine_classes_sync(
+        &self,
+        source_files: Vec<String>,
+        timeout: std::time::Duration,
+    ) -> Result<types::DapRedefineClassesResult, String> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        self.send(DapCommand::RedefineClassesSync {
+            source_files,
+            reply: tx,
+        })
+        .map_err(str::to_string)?;
+        rx.recv_timeout(timeout)
+            .map_err(|_| "redefineClasses request timed out".to_string())?
     }
 
     /// Takes in what the session task has reported since the last call:

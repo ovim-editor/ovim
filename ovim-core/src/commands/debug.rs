@@ -242,18 +242,29 @@ pub(super) fn set_var(editor: &mut Editor, ex: &Ex) -> CommandResult {
     ok(format!("Setting {name} = {value}..."))
 }
 
-/// `:DebugReload`: reload modified classes into the live debuggee (Hot Code
-/// Replace via `redefineClasses`, gated on `supportsRedefineClasses`).
-pub(super) fn reload(editor: &mut Editor, _ex: &Ex) -> CommandResult {
+/// `:DebugReload [path|%]`: reload modified classes into the live debuggee
+/// (Hot Code Replace via `redefineClasses`, gated on `supportsRedefineClasses`).
+pub(super) fn reload(editor: &mut Editor, ex: &Ex) -> CommandResult {
     if !editor.dap_manager().is_active() {
         return err("No active debug session");
     }
     if editor.dap_manager().supports_redefine_classes() != Some(true) {
         return err("Active debug adapter does not support Hot Code Replace");
     }
+    let arg = ex.args.trim();
+    let source_files = if arg.is_empty() {
+        Vec::new()
+    } else if arg == "%" {
+        match editor.buffer().file_path() {
+            Some(path) => vec![path.to_string()],
+            None => return err("Current buffer has no file path"),
+        }
+    } else {
+        vec![arg.to_string()]
+    };
     editor
         .dap_manager_mut()
-        .queue(PendingDebugAction::RedefineClasses);
+        .queue(PendingDebugAction::RedefineClasses { source_files });
     ok("Reloading modified classes...")
 }
 

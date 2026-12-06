@@ -846,7 +846,18 @@ impl Editor {
             );
         let project_scoped_without_open_file = matches!(
             tc.name.as_str(),
-            "list_files" | "search_project" | "workspace_context" | "strok_vector"
+            "list_files"
+                | "search_project"
+                | "workspace_context"
+                | "strok_vector"
+                | "debug_state"
+                | "debug_breakpoint"
+                | "debug_start"
+                | "debug_stop"
+                | "debug_step"
+                | "debug_eval"
+                | "debug_set_variable"
+                | "debug_reload"
         );
         let visible_buffer_read = matches!(
             tc.name.as_str(),
@@ -936,6 +947,7 @@ impl Editor {
                 "document_symbols" | "hover" | "goto_definition" => {
                     self.execute_lsp_tool(&tc.name, &tc.arguments)
                 }
+                "debug_state" => self.execute_debug_tool(&tc.name, &tc.arguments),
                 _ => {
                     let ctx = self.build_tool_execution_context();
                     self.execute_tool_call(tc, &ctx)
@@ -2041,6 +2053,49 @@ impl Editor {
                 let url = non_empty_arg(&tc.arguments, "url").unwrap_or("page");
                 (ToolSummaryKind::Read, format!("Web page: {url}"))
             }
+            "debug_state" => (ToolSummaryKind::Read, "Debug state".to_string()),
+            "debug_breakpoint" => {
+                let action = non_empty_arg(&tc.arguments, "action").unwrap_or("set");
+                let target = explicit_path
+                    .map(
+                        |p| match tc.arguments.get("line").and_then(|v| v.as_u64()) {
+                            Some(l) => format!("{p}:{l}"),
+                            None => p,
+                        },
+                    )
+                    .unwrap_or_default();
+                let label = if target.is_empty() {
+                    format!("Breakpoint: {action}")
+                } else {
+                    format!("Breakpoint {action} {target}")
+                };
+                (ToolSummaryKind::Other, label)
+            }
+            "debug_start" => (ToolSummaryKind::Other, "Debug start".to_string()),
+            "debug_stop" => (ToolSummaryKind::Other, "Debug stop".to_string()),
+            "debug_step" => {
+                let action = non_empty_arg(&tc.arguments, "action").unwrap_or("step");
+                (ToolSummaryKind::Other, format!("Debug {action}"))
+            }
+            "debug_eval" => {
+                let expr = non_empty_arg(&tc.arguments, "expression").unwrap_or("");
+                (
+                    ToolSummaryKind::Other,
+                    format!("Debug eval: {}", compact_tool_label(expr)),
+                )
+            }
+            "debug_set_variable" => {
+                let name = non_empty_arg(&tc.arguments, "name").unwrap_or("var");
+                let val = non_empty_arg(&tc.arguments, "value").unwrap_or("");
+                (
+                    ToolSummaryKind::Mutation,
+                    format!("Debug set {name} = {}", compact_tool_label(val)),
+                )
+            }
+            "debug_reload" => (
+                ToolSummaryKind::Other,
+                "Hot Code Replace (reload classes)".to_string(),
+            ),
             "Agent" | "Task" => {
                 let desc = non_empty_arg(&tc.arguments, "description")
                     .or_else(|| non_empty_arg(&tc.arguments, "prompt"));

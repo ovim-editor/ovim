@@ -78,6 +78,10 @@ pub struct StateFetch {
 
 /// A request for the session task. Built on the tick from the editor's state
 /// at that moment; `epoch`s say which view of the debuggee the answer is for.
+/// Reply channel for synchronous DAP `evaluate` calls (value, optional type, variablesReference).
+pub(super) type EvaluateSyncReply =
+    std::sync::mpsc::SyncSender<Result<(String, Option<String>, u64), String>>;
+
 #[derive(Debug)]
 pub enum DapCommand {
     /// `attach`, every file's breakpoints, the exception filters and
@@ -128,7 +132,27 @@ pub enum DapCommand {
         value: String,
     },
     /// Reload modified classes via capability-gated `redefineClasses`.
-    RedefineClasses,
+    RedefineClasses {
+        source_files: Vec<String>,
+    },
+    /// Synchronous evaluation with direct reply channel (used by AI debug tools).
+    EvaluateSync {
+        expression: String,
+        frame_id: Option<u64>,
+        reply: EvaluateSyncReply,
+    },
+    /// Synchronous `setVariable` with direct reply channel (used by AI debug tools).
+    SetVariableSync {
+        variables_reference: u64,
+        name: String,
+        value: String,
+        reply: std::sync::mpsc::SyncSender<Result<DapSetVariableResult, String>>,
+    },
+    /// Synchronous Hot Code Replace with direct reply channel (used by AI debug tools).
+    RedefineClassesSync {
+        source_files: Vec<String>,
+        reply: std::sync::mpsc::SyncSender<Result<DapRedefineClassesResult, String>>,
+    },
 }
 
 /// The answer to a [`DapCommand`], or part of it: loading a stop reports each
@@ -531,9 +555,45 @@ async fn run_command(client: &DebugAdapterClient, command: DapCommand, out: &Rep
             })
             .await;
         }
-        DapCommand::RedefineClasses => {
-            let result = client.redefine_classes().await.map_err(|e| e.to_string());
+        DapCommand::RedefineClasses { source_files } => {
+            let result = client
+                .redefine_classes(&source_files)
+                .await
+                .map_err(|e| e.to_string());
             out.result(DapResult::ClassesRedefined { result }).await;
+        }
+        DapCommand::EvaluateSync {
+            expression,
+            frame_id,
+            reply,
+        } => {
+            let result = client
+                .evaluate(&expression, frame_id, Some("repl"))
+                .await
+                .map_err(|e| e.to_string());
+            let _ = reply.send(result);
+        }
+        DapCommand::SetVariableSync {
+            variables_reference,
+            name,
+            value,
+            reply,
+        } => {
+            let result = client
+                .set_variable(variables_reference, &name, &value)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = reply.send(result);
+        }
+        DapCommand::RedefineClassesSync {
+            source_files,
+            reply,
+        } => {
+            let result = client
+                .redefine_classes(&source_files)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = reply.send(result);
         }
     }
 }

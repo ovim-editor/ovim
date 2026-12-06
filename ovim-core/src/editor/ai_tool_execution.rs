@@ -716,6 +716,8 @@ impl Editor {
 
         match name {
             "bash" => self.handle_bash_tool(args),
+            "debug_start" | "debug_stop" | "debug_step" | "debug_eval" | "debug_set_variable"
+            | "debug_reload" => self.execute_debug_tool(name, args),
             _ => ToolResult::Error(format!("unknown external tool: {name}")),
         }
     }

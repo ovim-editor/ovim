@@ -383,11 +383,21 @@ impl DebugAdapterClient {
     }
 
     /// Capability-gated Hot Code Replace (`redefineClasses`): ask the adapter
-    /// to reload modified class bytecode into the running debuggee.
-    pub async fn redefine_classes(&self) -> Result<DapRedefineClassesResult> {
-        let result = self
-            .request("redefineClasses", Some(serde_json::json!({})))
-            .await?;
+    /// to compile/reload modified classes into the running debuggee.
+    ///
+    /// When `source_files` is non-empty, passes `{ "sourceFiles": [...] }` so
+    /// source-aware adapters (such as `hyperion-dap`) compile and hot-swap
+    /// those files directly. When empty, sends `{}` for adapter auto-discovery.
+    pub async fn redefine_classes(
+        &self,
+        source_files: &[String],
+    ) -> Result<DapRedefineClassesResult> {
+        let args = if source_files.is_empty() {
+            serde_json::json!({})
+        } else {
+            serde_json::json!({ "sourceFiles": source_files })
+        };
+        let result = self.request("redefineClasses", Some(args)).await?;
         let parsed: DapRedefineClassesResult = serde_json::from_value(result).unwrap_or_default();
         Ok(parsed)
     }

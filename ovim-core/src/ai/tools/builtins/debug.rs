@@ -1,0 +1,269 @@
+//! Built-in live debugger tool definitions (`debug_*`).
+//!
+//! These tools expose Ovim's open-standard DAP debugger and capability-gated
+//! Hot Code Replace (`redefineClasses`) to AI agents so they can set
+//! breakpoints, step through live execution, inspect/mutate variables,
+//! evaluate expressions, and hot-swap fixes without restarting the debuggee.
+
+use crate::ai::scope::RequiredScope;
+use crate::ai::tools::{ParamType, SideEffect, StringEnum, ToolDefinition, ToolParam};
+use crate::ai::types::FileScope;
+
+fn string_enum(values: &[&str]) -> ParamType {
+    ParamType::StringEnum(
+        StringEnum::new(values.iter().copied()).expect("static debug tool enum must be valid"),
+    )
+}
+
+pub(super) fn debug_state_def() -> ToolDefinition {
+    ToolDefinition {
+        name: "debug_state".to_string(),
+        description: "Inspect the current live debug session: session status (inactive/running/stopped),             adapter capabilities (setVariable, redefineClasses, logpoints, hit conditions),             auto-reload setting, stopped location, threads, stack trace, local variables, watches,             breakpoints, and recent debug console output."
+            .to_string(),
+        required_scope: RequiredScope {
+            file_scope: FileScope::Project,
+            shell: false,
+            network: false,
+        },
+        side_effect: SideEffect::Read,
+        custom_input_schema: None,
+        parameters: vec![ToolParam {
+            name: "tail_lines".to_string(),
+            param_type: ParamType::Integer,
+            required: false,
+            description: "Number of recent debug console output lines to include (default 25, max 200)."
+                .to_string(),
+        }],
+    }
+}
+
+pub(super) fn debug_breakpoint_def() -> ToolDefinition {
+    ToolDefinition {
+        name: "debug_breakpoint".to_string(),
+        description: "Set, remove, toggle, or clear debugger breakpoints and immediately sync them             with any active debug session. Supports conditional breakpoints, hit counts, and logpoints."
+            .to_string(),
+        required_scope: RequiredScope {
+            file_scope: FileScope::Project,
+            shell: false,
+            network: false,
+        },
+        side_effect: SideEffect::Navigation,
+        custom_input_schema: None,
+        parameters: vec![
+            ToolParam {
+                name: "action".to_string(),
+                param_type: string_enum(&["set", "remove", "toggle", "clear_all"]),
+                required: true,
+                description: "Breakpoint action: 'set', 'remove', 'toggle', or 'clear_all'."
+                    .to_string(),
+            },
+            ToolParam {
+                name: "path".to_string(),
+                param_type: ParamType::FilePath,
+                required: false,
+                description: "Project-relative or absolute file path (defaults to current buffer; ignored for clear_all)."
+                    .to_string(),
+            },
+            ToolParam {
+                name: "line".to_string(),
+                param_type: ParamType::LineNumber,
+                required: false,
+                description: "1-based line number (required for set/remove/toggle)."
+                    .to_string(),
+            },
+            ToolParam {
+                name: "condition".to_string(),
+                param_type: ParamType::String,
+                required: false,
+                description: "Optional boolean expression for conditional breakpoints (used with action='set')."
+                    .to_string(),
+            },
+            ToolParam {
+                name: "hit_condition".to_string(),
+                param_type: ParamType::String,
+                required: false,
+                description: "Optional hit-count condition such as '5', '>=3', or '%2' (used with action='set')."
+                    .to_string(),
+            },
+            ToolParam {
+                name: "log_message".to_string(),
+                param_type: ParamType::String,
+                required: false,
+                description: "Optional logpoint template with {expression} interpolation; logs without pausing (used with action='set')."
+                    .to_string(),
+            },
+        ],
+    }
+}
+
+pub(super) fn debug_start_def() -> ToolDefinition {
+    ToolDefinition {
+        name: "debug_start".to_string(),
+        description: "Start debugging the runnable main method or test at the given file/line             (or current cursor position) using the project's configured DAP adapter."
+            .to_string(),
+        required_scope: RequiredScope {
+            file_scope: FileScope::Project,
+            shell: true,
+            network: false,
+        },
+        side_effect: SideEffect::External,
+        custom_input_schema: None,
+        parameters: vec![
+            ToolParam {
+                name: "path".to_string(),
+                param_type: ParamType::FilePath,
+                required: false,
+                description: "Optional file path to open before resolving the debug target."
+                    .to_string(),
+            },
+            ToolParam {
+                name: "line".to_string(),
+                param_type: ParamType::LineNumber,
+                required: false,
+                description: "Optional 1-based line number of the main method or test to debug."
+                    .to_string(),
+            },
+        ],
+    }
+}
+
+pub(super) fn debug_stop_def() -> ToolDefinition {
+    ToolDefinition {
+        name: "debug_stop".to_string(),
+        description: "Stop the active debug session and terminate any launched debuggee."
+            .to_string(),
+        required_scope: RequiredScope {
+            file_scope: FileScope::Project,
+            shell: true,
+            network: false,
+        },
+        side_effect: SideEffect::External,
+        custom_input_schema: None,
+        parameters: vec![],
+    }
+}
+
+pub(super) fn debug_step_def() -> ToolDefinition {
+    ToolDefinition {
+        name: "debug_step".to_string(),
+        description: "Control execution in an active debug session ('continue', 'step_over',             'step_in', 'step_out', or 'select_frame') and wait briefly for the next stop so the             updated stack trace and local variables are returned directly."
+            .to_string(),
+        required_scope: RequiredScope {
+            file_scope: FileScope::Project,
+            shell: true,
+            network: false,
+        },
+        side_effect: SideEffect::External,
+        custom_input_schema: None,
+        parameters: vec![
+            ToolParam {
+                name: "action".to_string(),
+                param_type: string_enum(&[
+                    "continue",
+                    "step_over",
+                    "step_in",
+                    "step_out",
+                    "select_frame",
+                ]),
+                required: true,
+                description: "Execution control action.".to_string(),
+            },
+            ToolParam {
+                name: "frame_index".to_string(),
+                param_type: ParamType::Integer,
+                required: false,
+                description: "0-based stack frame index (required when action='select_frame')."
+                    .to_string(),
+            },
+            ToolParam {
+                name: "wait_ms".to_string(),
+                param_type: ParamType::Integer,
+                required: false,
+                description: "Milliseconds to wait for the debuggee to stop after stepping/continuing (default 2000, max 10000)."
+                    .to_string(),
+            },
+        ],
+    }
+}
+
+pub(super) fn debug_eval_def() -> ToolDefinition {
+    ToolDefinition {
+        name: "debug_eval".to_string(),
+        description: "Evaluate an expression in the currently stopped debug frame via standard DAP             `evaluate` and return its live value and runtime type."
+            .to_string(),
+        required_scope: RequiredScope {
+            file_scope: FileScope::Project,
+            shell: true,
+            network: false,
+        },
+        side_effect: SideEffect::External,
+        custom_input_schema: None,
+        parameters: vec![
+            ToolParam {
+                name: "expression".to_string(),
+                param_type: ParamType::String,
+                required: true,
+                description: "Expression to evaluate in the stopped stack frame.".to_string(),
+            },
+            ToolParam {
+                name: "frame_index".to_string(),
+                param_type: ParamType::Integer,
+                required: false,
+                description: "Optional 0-based stack frame index (defaults to the selected frame)."
+                    .to_string(),
+            },
+        ],
+    }
+}
+
+pub(super) fn debug_set_variable_def() -> ToolDefinition {
+    ToolDefinition {
+        name: "debug_set_variable".to_string(),
+        description: "Mutate a variable in the currently stopped frame via standard DAP             `setVariable` (requires adapter capability `supportsSetVariable`)."
+            .to_string(),
+        required_scope: RequiredScope {
+            file_scope: FileScope::Project,
+            shell: true,
+            network: false,
+        },
+        side_effect: SideEffect::External,
+        custom_input_schema: None,
+        parameters: vec![
+            ToolParam {
+                name: "name".to_string(),
+                param_type: ParamType::String,
+                required: true,
+                description: "Variable name visible in the current frame.".to_string(),
+            },
+            ToolParam {
+                name: "value".to_string(),
+                param_type: ParamType::String,
+                required: true,
+                description: "New value expression/literal (e.g. '42', '\"hello\"', 'true', 'null')."
+                    .to_string(),
+            },
+        ],
+    }
+}
+
+pub(super) fn debug_reload_def() -> ToolDefinition {
+    ToolDefinition {
+        name: "debug_reload".to_string(),
+        description: "Trigger Hot Code Replace (`redefineClasses`) to compile and hot-swap             modified source files into the live running debuggee without restarting             (requires adapter capability `supportsRedefineClasses`)."
+            .to_string(),
+        required_scope: RequiredScope {
+            file_scope: FileScope::Project,
+            shell: true,
+            network: false,
+        },
+        side_effect: SideEffect::External,
+        custom_input_schema: None,
+        parameters: vec![ToolParam {
+            name: "source_files".to_string(),
+            param_type: ParamType::StringArray,
+            required: false,
+            description: "Optional list of source file paths to compile and hot-swap.                 If omitted or empty, the adapter auto-discovers recently modified files."
+                .to_string(),
+        }],
+    }
+}

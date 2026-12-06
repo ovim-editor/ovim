@@ -155,8 +155,10 @@ pub struct DapSetVariableResult {
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DapRedefineClassesResult {
-    #[serde(default)]
+    #[serde(default, alias = "changedClasses")]
     pub reloaded_classes: Vec<String>,
+    #[serde(default)]
+    pub not_loaded_classes: Vec<String>,
     #[serde(default)]
     pub failed_classes: Vec<String>,
     #[serde(default)]
@@ -216,7 +218,23 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(hcr.reloaded_classes, vec!["com.example.App".to_string()]);
+        assert!(hcr.not_loaded_classes.is_empty());
         assert!(hcr.failed_classes.is_empty());
         assert_eq!(hcr.message.as_deref(), Some("Reloaded 1 class"));
+
+        let hyperion_hcr: DapRedefineClassesResult = serde_json::from_value(serde_json::json!({
+            "changedClasses": ["com.example.Service"],
+            "notLoadedClasses": ["com.example.Unused"],
+            "message": "Hot Code Replace reloaded 1 class(es)"
+        }))
+        .unwrap();
+        assert_eq!(
+            hyperion_hcr.reloaded_classes,
+            vec!["com.example.Service".to_string()]
+        );
+        assert_eq!(
+            hyperion_hcr.not_loaded_classes,
+            vec!["com.example.Unused".to_string()]
+        );
     }
 }

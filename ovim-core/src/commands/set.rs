@@ -123,6 +123,12 @@ const BOOL_OPTIONS: &[BoolOption] = &[
         get: |e| e.options.markdown_conceal,
         set: |e, v| e.options.markdown_conceal = v,
     },
+    BoolOption {
+        name: "debug_auto_reload",
+        alias: "debugautoreload",
+        get: |e| e.options.debug_auto_reload,
+        set: |e, v| e.options.debug_auto_reload = v,
+    },
 ];
 
 fn ok(message: Option<String>) -> CommandResult {

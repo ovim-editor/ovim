@@ -1,5 +1,6 @@
 //! Built-in AI tool registry, execution context, and dispatch.
 
+mod debug;
 mod definitions;
 mod diagnostics;
 mod files;
@@ -15,6 +16,10 @@ pub(crate) use definitions::{
     snapshot_file_def, write_file_at_path_def,
 };
 
+use debug::{
+    debug_breakpoint_def, debug_eval_def, debug_reload_def, debug_set_variable_def,
+    debug_start_def, debug_state_def, debug_step_def, debug_stop_def,
+};
 use definitions::{
     activate_skill_def, bash_def, compact_def, document_symbols_def, goto_definition_def,
     hover_def, record_comprehension_checkpoint_def, view_image_def, web_fetch_def, web_search_def,
@@ -149,6 +154,15 @@ pub fn register_builtins(registry: &mut ToolRegistry) {
         super::EditorBridgeTool::Explain,
     );
     registry.register(record_comprehension_checkpoint_def());
+    // Live debugger tools (dispatched via execute_debug_tool)
+    registry.register(debug_state_def());
+    registry.register(debug_breakpoint_def());
+    registry.register(debug_start_def());
+    registry.register(debug_stop_def());
+    registry.register(debug_step_def());
+    registry.register(debug_eval_def());
+    registry.register(debug_set_variable_def());
+    registry.register(debug_reload_def());
     // External tools (dispatched via execute_external_tool)
     registry.register(bash_def());
     // Mutation tools (dispatched via execute_mutation_tool, not execute_builtin)
@@ -225,6 +239,16 @@ pub fn execute_builtin(
             "'explain_with_codebase' is an interactive navigation tool — must be dispatched by the editor"
                 .to_string(),
         ),
+        "debug_state"
+        | "debug_breakpoint"
+        | "debug_start"
+        | "debug_stop"
+        | "debug_step"
+        | "debug_eval"
+        | "debug_set_variable"
+        | "debug_reload" => ToolResult::Error(format!(
+            "'{name}' is a debugger tool — must be dispatched via execute_debug_tool"
+        )),
         "bash" => ToolResult::Error(format!(
             "'{name}' is an external tool — must be dispatched via execute_external_tool"
         )),
