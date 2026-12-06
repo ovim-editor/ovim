@@ -194,9 +194,8 @@ impl Buffer {
         if self.file_path.as_deref() != Some(&path_str) {
             self.file_path = Some(path_str.clone());
         }
-        self.canonical_file_path = Some(crate::editor::buffer_manager::canonical_path_key(
-            &path_str,
-        ));
+        self.canonical_file_path =
+            Some(crate::editor::buffer_manager::canonical_path_key(&path_str));
         if self.line_ending == LineEnding::Mixed {
             self.line_ending = LineEnding::Lf;
         }

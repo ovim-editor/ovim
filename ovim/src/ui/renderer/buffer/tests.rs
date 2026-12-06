@@ -289,7 +289,10 @@ fn nowrap_viewport_renders_short_lines_indicators_and_zero_width() {
             row.push_str(sym);
             x += crate::display::grapheme_display_width(sym).max(1);
         }
-        assert_eq!(row, expected, "text={text:?}, offset={offset}, width={width}");
+        assert_eq!(
+            row, expected,
+            "text={text:?}, offset={offset}, width={width}"
+        );
     }
 }
 

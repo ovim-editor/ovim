@@ -502,9 +502,8 @@ impl Buffer {
         let path_buf = PathBuf::from(path);
         let absolute_path = file_io::normalize_path(&path_buf);
         let path_str = absolute_path.to_string_lossy().to_string();
-        self.canonical_file_path = Some(crate::editor::buffer_manager::canonical_path_key(
-            &path_str,
-        ));
+        self.canonical_file_path =
+            Some(crate::editor::buffer_manager::canonical_path_key(&path_str));
         self.file_path = Some(path_str);
     }
 

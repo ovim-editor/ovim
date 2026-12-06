@@ -762,8 +762,8 @@ fn emit_indexed_rows(
     let text_width = ctx.text_width;
     let render_width = ctx.render_width;
     let trailing_background = ctx.trailing_background(line.line_idx);
-    let should_cache = capture_for_cache
-        && (!ctx.has_wrap || (visible.rows.len() == row_count && row_count > 0));
+    let should_cache =
+        capture_for_cache && (!ctx.has_wrap || (visible.rows.len() == row_count && row_count > 0));
     let mut cached_rows = should_cache.then(|| Vec::with_capacity(visible.rows.len()));
     for row in visible.rows {
         let mut rendered = render_indexed_fragments(&row.fragments, styles, &decorations.inline);

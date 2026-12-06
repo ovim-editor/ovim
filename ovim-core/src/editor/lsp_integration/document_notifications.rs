@@ -156,7 +156,8 @@ impl Editor {
             .state
             .document_sync
             .iter()
-            .filter_map(|(path, state)| state.should_send_save().then(|| path.clone()))
+            .filter(|(_, state)| state.should_send_save())
+            .map(|(path, _)| path.clone())
             .collect();
 
         for file_path in pending_saves {

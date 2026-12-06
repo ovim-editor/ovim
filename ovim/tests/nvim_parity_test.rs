@@ -223,11 +223,31 @@ fn motions_tab_char_and_around_word_parity() {
         (D, "1%", D, (0, 0)),
         (D, "100%", D, (9, 0)),
         (D, "3j101%", D, (3, 0)),
-        ("  a\n  b\n  c\n  d\n", "50%", "  a\n  b\n  c\n  d\n", (1, 2)),
+        (
+            "  a\n  b\n  c\n  d\n",
+            "50%",
+            "  a\n  b\n  c\n  d\n",
+            (1, 2),
+        ),
         // {count}g_
-        ("  abc  \n  defg  \n  hi  \n", "g_", "  abc  \n  defg  \n  hi  \n", (0, 4)),
-        ("  abc  \n  defg  \n  hi  \n", "2g_", "  abc  \n  defg  \n  hi  \n", (1, 5)),
-        ("  abc  \n  defg  \n  hi  \n", "9g_", "  abc  \n  defg  \n  hi  \n", (2, 3)),
+        (
+            "  abc  \n  defg  \n  hi  \n",
+            "g_",
+            "  abc  \n  defg  \n  hi  \n",
+            (0, 4),
+        ),
+        (
+            "  abc  \n  defg  \n  hi  \n",
+            "2g_",
+            "  abc  \n  defg  \n  hi  \n",
+            (1, 5),
+        ),
+        (
+            "  abc  \n  defg  \n  hi  \n",
+            "9g_",
+            "  abc  \n  defg  \n  hi  \n",
+            (2, 3),
+        ),
         // gM and {count}gM (display-width percentage of line)
         ("hello world\n", "gM", "hello world\n", (0, 5)),
         ("abcdef\n", "gM", "abcdef\n", (0, 3)),
@@ -248,8 +268,18 @@ fn motions_tab_char_and_around_word_parity() {
         ("abc\n\ndef\n", "5go", "abc\n\ndef\n", (1, 0)),
         ("abc\n\ndef\n", "6go", "abc\n\ndef\n", (2, 0)),
         // Normal-mode <CR> and {count}<CR>
-        ("  one\n  two\n  three\n", "<CR>", "  one\n  two\n  three\n", (1, 2)),
-        ("  one\n  two\n  three\n", "2<CR>", "  one\n  two\n  three\n", (2, 2)),
+        (
+            "  one\n  two\n  three\n",
+            "<CR>",
+            "  one\n  two\n  three\n",
+            (1, 2),
+        ),
+        (
+            "  one\n  two\n  three\n",
+            "2<CR>",
+            "  one\n  two\n  three\n",
+            (2, 2),
+        ),
         // aw / aW parity on whitespace, punctuation, and trailing spaces
         ("  foo   \n", "lldaw", "  \n", (0, 1)),
         ("foo   \n", "daw", "\n", (0, 0)),
@@ -270,11 +300,10 @@ fn motions_tab_char_and_around_word_parity() {
 }
 
 #[test]
-fn counted_gT_switches_multiple_tabs() {
+fn counted_prev_tab_switches_multiple_tabs() {
     let mut test = EditorTest::new("tab0\n");
     test.keys(":tabnew<CR>:tabnew<CR>:tabnew<CR>");
     assert_eq!(test.editor.current_tab_index(), 3);
     test.keys("2gT");
     assert_eq!(test.editor.current_tab_index(), 1);
 }
-

@@ -457,8 +457,7 @@ impl Editor {
         if matches(self.current_buffer_index) {
             return Some(self.current_buffer_index);
         }
-        (0..self.buffers.len())
-            .find(|&index| index != self.current_buffer_index && matches(index))
+        (0..self.buffers.len()).find(|&index| index != self.current_buffer_index && matches(index))
     }
 
     /// Finds or loads a buffer by URI, returning its index

@@ -2110,10 +2110,7 @@ while True:
             .unwrap();
         assert_eq!(lenses.len(), 1);
         assert_eq!(lenses[0].0, "healthy");
-        assert_eq!(
-            lenses[0].1.command.as_ref().unwrap().title,
-            "Run test"
-        );
+        assert_eq!(lenses[0].1.command.as_ref().unwrap().title, "Run test");
 
         failing.shutdown().await.unwrap();
         healthy.shutdown().await.unwrap();
