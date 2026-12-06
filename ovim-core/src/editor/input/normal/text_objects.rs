@@ -36,14 +36,13 @@ pub fn try_handle(editor: &mut Editor, key_event: KeyEvent) -> Result<bool> {
         return Ok(true);
     };
     // Delete, yank and change act on the range as Vim classifies it (whole lines or not).
-    let result =
-        match operator {
-            Operator::Delete | Operator::Yank | Operator::Change => object_type
-                .resolve_for_operator(editor.buffer_mut(), count, operator == Operator::Change),
-            _ => object_type
-                .resolve_counted(editor.buffer_mut(), count)
-                .map(|range| (range, false)),
-        };
+    let result = match operator {
+        Operator::Delete | Operator::Yank | Operator::Change | Operator::Surround => object_type
+            .resolve_for_operator(editor.buffer_mut(), count, operator == Operator::Change),
+        _ => object_type
+            .resolve_counted(editor.buffer_mut(), count)
+            .map(|range| (range, false)),
+    };
     if let Some((range, linewise)) = result {
         match operator {
             Operator::Delete => {
@@ -77,6 +76,20 @@ pub fn try_handle(editor: &mut Editor, key_event: KeyEvent) -> Result<bool> {
                 let (first, last) = range.covered_lines(editor.buffer());
                 let cursor_before = editor.cursor_position();
                 super::operator_motion::apply_lines(editor, operator, first, last, cursor_before)?;
+            }
+            Operator::Surround => {
+                super::super::surround::begin_text_object_surround(
+                    editor,
+                    range.start_line,
+                    range.start_col,
+                    range.end_line,
+                    range.end_col,
+                    linewise,
+                    crate::editor::input_state::SurroundRepeatOrigin::TextObject {
+                        object_type,
+                        count,
+                    },
+                );
             }
         }
     }

@@ -95,6 +95,83 @@ pub enum InputState {
 
     /// Register selection prefix (`"`), awaiting the register name.
     RegisterPending,
+
+    /// Built-in surround command sequence (`ds`, `cs`, `ys`, Visual `S`).
+    Surround(SurroundState),
+}
+
+/// Range captured by `ys{motion|textobj}`, `yss`, or Visual `S`, waiting for a delimiter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SurroundAddRange {
+    /// Half-open character-column range `[start, end)`.
+    Charwise {
+        start_line: usize,
+        start_col: crate::unicode::CharCol,
+        end_line: usize,
+        end_col: crate::unicode::CharCol,
+    },
+    /// Whole lines `first_line..=last_line` (Visual-line `V S` or linewise motion).
+    Linewise { first_line: usize, last_line: usize },
+    /// Visual-block rectangle (grapheme columns).
+    Blockwise {
+        start_line: usize,
+        end_line: usize,
+        start_col: crate::unicode::GraphemeCol,
+        end_col_inclusive: crate::unicode::GraphemeCol,
+        extend_to_eol: bool,
+    },
+}
+
+/// What a completed `ys` / `yss` command should re-run on `.`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SurroundRepeatOrigin {
+    Line {
+        count: usize,
+    },
+    TextObject {
+        object_type: crate::change::TextObjectType,
+        count: usize,
+    },
+    Motion {
+        motion: crate::motion_range::Motion,
+        count: usize,
+    },
+    None,
+}
+
+/// Pending surround action while collecting an interactive `<tag>` name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SurroundTagAction {
+    Change {
+        target: crate::surround::SurroundTarget,
+    },
+    Add {
+        range: SurroundAddRange,
+        repeat: SurroundRepeatOrigin,
+    },
+}
+
+/// Multi-key states for built-in vim-surround operations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SurroundState {
+    /// After `ds`: waiting for the delimiter to delete.
+    DeleteTarget,
+    /// After `cs`: waiting for the existing delimiter to change.
+    ChangeOld,
+    /// After `cs<old>`: waiting for the replacement delimiter.
+    ChangeNew {
+        target: crate::surround::SurroundTarget,
+    },
+    /// After `ys{motion|textobj}`, `yss`, or Visual `S`: waiting for the new delimiter.
+    AddDelim {
+        range: SurroundAddRange,
+        repeat: SurroundRepeatOrigin,
+    },
+    /// After `<` or `t` as replacement delimiter: collecting `<tag ...>` until `>` or `<CR>`.
+    TagPrompt {
+        action: SurroundTagAction,
+        input: String,
+    },
 }
 
 impl InputState {
@@ -134,7 +211,8 @@ impl InputState {
             Self::Normal
             | Self::Leader { .. }
             | Self::AwaitingChar { .. }
-            | Self::OperatorPending { .. } => return None,
+            | Self::OperatorPending { .. }
+            | Self::Surround(_) => return None,
         })
     }
 

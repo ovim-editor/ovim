@@ -24,6 +24,9 @@ mod char_motion;
 /// Leader sequence handler (<Space>...) - new state machine
 mod leader;
 
+/// Built-in vim-surround handler (ds, cs, ys, yss, Visual S)
+pub(in crate::editor) mod surround;
+
 /// Search mode handler (/, ?)
 mod search_mode;
 
@@ -589,6 +592,9 @@ impl InputHandler {
             InputState::AwaitingChar { motion, operator } => {
                 // Handle f/t/F/T/r/m/'/` second character
                 return char_motion::handle_char_motion(editor, key_event, motion, operator);
+            }
+            InputState::Surround(state) => {
+                return surround::handle_surround_input(editor, key_event, state);
             }
             InputState::Leader { ref keys } => {
                 // Handle leader sequences (<Space>...)

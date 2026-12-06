@@ -268,6 +268,22 @@ pub(super) fn apply_motion_operator(
             }
         }
         Operator::Yank | Operator::Fold => {}
+        Operator::Surround => {
+            if let crate::editor::InputState::Surround(
+                crate::editor::input_state::SurroundState::AddDelim { range, .. },
+            ) = editor.input_state().clone()
+            {
+                editor.set_input_state(crate::editor::InputState::Surround(
+                    crate::editor::input_state::SurroundState::AddDelim {
+                        range,
+                        repeat: crate::editor::input_state::SurroundRepeatOrigin::Motion {
+                            motion,
+                            count,
+                        },
+                    },
+                ));
+            }
+        }
         _ if editor.buffer().version() != version => editor.set_repeat_action(repeat),
         _ => {}
     }
@@ -393,6 +409,14 @@ fn apply_chars(
             };
             apply_lines(editor, operator, from.0, last, cursor_before)?;
         }
+        Operator::Surround => {
+            super::super::surround::begin_char_range_surround(
+                editor,
+                from,
+                to,
+                crate::editor::input_state::SurroundRepeatOrigin::None,
+            );
+        }
     }
     Ok(())
 }
@@ -451,6 +475,14 @@ pub(super) fn apply_lines(
                 .buffer_mut()
                 .fold_manager_mut()
                 .create_fold(first, last);
+        }
+        Operator::Surround => {
+            super::super::surround::begin_linewise_surround(
+                editor,
+                first,
+                last,
+                crate::editor::input_state::SurroundRepeatOrigin::None,
+            );
         }
         Operator::Lowercase | Operator::Uppercase | Operator::ToggleCase => {
             let len =

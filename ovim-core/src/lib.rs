@@ -49,6 +49,7 @@ pub mod search;
 pub mod search_pattern;
 pub mod session;
 pub mod snippet;
+pub mod surround;
 pub mod syntax;
 pub mod text_index;
 pub mod textobjects;

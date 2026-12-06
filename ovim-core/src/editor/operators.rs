@@ -16,4 +16,5 @@ pub enum Operator {
     Uppercase,
     ToggleCase,
     Fold,
+    Surround,
 }

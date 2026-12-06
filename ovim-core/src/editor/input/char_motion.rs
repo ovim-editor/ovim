@@ -60,6 +60,8 @@ pub fn handle_char_motion(
     };
 
     let count = editor.effective_count();
+    editor.reset_input_state();
+    editor.clear_count();
 
     match motion {
         CharMotion::Find | CharMotion::Till | CharMotion::FindBack | CharMotion::TillBack => {
@@ -82,10 +84,6 @@ pub fn handle_char_motion(
             }
         }
     }
-
-    // Clear state
-    editor.reset_input_state();
-    editor.clear_count();
 
     Ok(())
 }

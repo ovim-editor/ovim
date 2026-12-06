@@ -205,6 +205,9 @@ fn handle_visual_key(editor: &mut Editor, key_event: KeyEvent) -> Result<()> {
     if let InputState::AwaitingChar { motion, operator } = editor.input_state().clone() {
         return char_motion::handle_char_motion(editor, key_event, motion, operator);
     }
+    if let InputState::Surround(state) = editor.input_state().clone() {
+        return super::surround::handle_surround_input(editor, key_event, state);
+    }
     if let InputState::Leader { ref keys } = editor.input_state().clone() {
         let keys_clone = keys.clone();
         return handle_visual_leader_input(editor, key_event, &keys_clone);
@@ -537,16 +540,24 @@ fn handle_visual_key(editor: &mut Editor, key_event: KeyEvent) -> Result<()> {
             }
             helpers::exit_visual_mode_to_normal(editor);
         }
-        // `s` is `c`; `Y`, `D`, `C`, `X`, `S` and `R` act on whole lines, except in
+        // Visual `S<delim>`: surround the visual selection (vim-surround).
+        KeyCode::Char('S')
+            if !key_event
+                .modifiers
+                .intersects(Modifiers::CONTROL | Modifiers::ALT) =>
+        {
+            super::surround::begin_visual_surround(editor);
+        }
+        // `s` is `c`; `Y`, `D`, `C`, `X` and `R` act on whole lines, except in
         // Visual-block mode, where `D` and `C` go to the end of the line and `X` and
         // `Y` are `d` and `y` (Vim's `v_visop`).
-        KeyCode::Char(key @ ('s' | 'Y' | 'D' | 'C' | 'X' | 'S' | 'R')) => {
+        KeyCode::Char(key @ ('s' | 'Y' | 'D' | 'C' | 'X' | 'R')) => {
             let block = editor.mode() == Mode::VisualBlock;
             let register = editor.pending_register();
             if block && matches!(key, 'D' | 'C') {
                 let end_of_line = KeyEvent::new(KeyCode::Char('$'), Modifiers::NONE);
                 handle_visual_key(editor, end_of_line)?;
-            } else if key != 's' && (!block || matches!(key, 'S' | 'R')) {
+            } else if key != 's' && (!block || key == 'R') {
                 editor.set_visual_block_dollar(false);
                 editor.set_mode(Mode::VisualLine);
                 if let Some(register) = register {

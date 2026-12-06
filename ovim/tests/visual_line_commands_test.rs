@@ -1,7 +1,9 @@
-//! Visual-mode `s` is `c`, and `S`, `R`, `C`, `D`, `X` and `Y` act on whole lines (in Visual-block
-//! mode `D` and `C` go to the end of the line, and `X` and `Y` are `d` and `y`). Every row was
-//! produced with `nvim --clean --headless -s` (the keys typed from a script file): the buffer,
-//! the cursor as (line, column) and the unnamed register.
+//! Visual-mode `s` is `c`, and `R`, `C`, `D`, `X` and `Y` act on whole lines (in Visual-block
+//! mode `D` and `C` go to the end of the line, and `X` and `Y` are `d` and `y`). Visual `S` is
+//! intentionally bound to built-in `vim-surround` (see `surround_test.rs`); `R` preserves the
+//! identical whole-line substitute behavior. Every row was produced with `nvim --clean --headless -s`
+//! (the keys typed from a script file): the buffer, the cursor as (line, column) and the unnamed
+//! register.
 
 mod helpers;
 use helpers::EditorTest;
@@ -67,39 +69,25 @@ fn visual_s_is_c() {
 }
 
 #[test]
-fn visual_capital_s_and_r_change_whole_lines() {
+fn visual_capital_r_changes_whole_lines() {
     check(&[
         (
             "alpha beta\nepsilon zeta\ngamma",
-            "wvSX<Esc>",
+            "wvRX<Esc>",
             "X\nepsilon zeta\ngamma\n",
             (0, 0),
             Some("alpha beta\n"),
         ),
         (
             "alpha beta\nepsilon zeta\ngamma",
-            "wvjSX<Esc>",
-            "X\ngamma\n",
-            (0, 0),
-            Some("alpha beta\nepsilon zeta\n"),
-        ),
-        (
-            "alpha beta\nepsilon zeta\ngamma",
-            "VjSX<Esc>",
-            "X\ngamma\n",
-            (0, 0),
-            Some("alpha beta\nepsilon zeta\n"),
-        ),
-        (
-            "abcd\nabcd\nabcd",
-            "l<C-v>jlSX<Esc>",
-            "X\nabcd\n",
-            (0, 0),
-            Some("abcd\nabcd\n"),
-        ),
-        (
-            "alpha beta\nepsilon zeta\ngamma",
             "wvjRX<Esc>",
+            "X\ngamma\n",
+            (0, 0),
+            Some("alpha beta\nepsilon zeta\n"),
+        ),
+        (
+            "alpha beta\nepsilon zeta\ngamma",
+            "VjRX<Esc>",
             "X\ngamma\n",
             (0, 0),
             Some("alpha beta\nepsilon zeta\n"),
@@ -113,7 +101,7 @@ fn visual_capital_s_and_r_change_whole_lines() {
         ),
         (
             "alpha beta\nepsilon zeta\ngamma",
-            "wvSX<Esc>j.",
+            "wvRX<Esc>j.",
             "X\nX\ngamma\n",
             (1, 0),
             Some("epsilon zeta\n"),

@@ -117,6 +117,7 @@ pub fn try_handle(editor: &mut Editor, key_event: KeyEvent) -> Result<bool> {
                 | Operator::Lowercase
                 | Operator::Uppercase
                 | Operator::ToggleCase
+                | Operator::Surround
         )
     {
         editor.set_input_state(InputState::GPrefix {
@@ -160,6 +161,32 @@ pub fn try_handle(editor: &mut Editor, key_event: KeyEvent) -> Result<bool> {
     }
 
     let handled = match (operator, key_event.code) {
+        // =====================================================================
+        // Built-in vim-surround operations (ds, cs, ys, yss)
+        // =====================================================================
+        (Operator::Delete, KeyCode::Char('s')) => {
+            editor.clear_count();
+            editor.set_input_state(InputState::Surround(
+                crate::editor::input_state::SurroundState::DeleteTarget,
+            ));
+            true
+        }
+        (Operator::Change, KeyCode::Char('s')) => {
+            editor.clear_count();
+            editor.set_input_state(InputState::Surround(
+                crate::editor::input_state::SurroundState::ChangeOld,
+            ));
+            true
+        }
+        (Operator::Yank, KeyCode::Char('s')) => {
+            editor.enter_operator_pending(Operator::Surround);
+            true
+        }
+        (Operator::Surround, KeyCode::Char('s')) => {
+            super::super::surround::begin_line_surround(editor, count);
+            true
+        }
+
         // =====================================================================
         // Delete operations
         // =====================================================================
@@ -615,7 +642,7 @@ fn handle_g_motion(editor: &mut Editor, operator: Operator, count: usize) -> Res
                 RepeatAction::DeleteToLastLine { target_line },
             )?;
         }
-        Operator::Lowercase | Operator::Uppercase | Operator::ToggleCase => {
+        Operator::Lowercase | Operator::Uppercase | Operator::ToggleCase | Operator::Surround => {
             apply_lines(editor, operator, start_line, end_line, cursor_before)?;
         }
     }
@@ -624,7 +651,7 @@ fn handle_g_motion(editor: &mut Editor, operator: Operator, count: usize) -> Res
     Ok(true)
 }
 
-/// Handle gg motion with operator (dgg, ygg, cgg, >gg, <gg, zfgg)
+/// Handle gg motion with operator (dgg, ygg, cgg, >gg, <gg, zfgg, ysgg)
 fn handle_gg_motion(editor: &mut Editor, operator: Operator, count: usize) -> Result<bool> {
     editor.reset_input_state();
 
@@ -691,7 +718,7 @@ fn handle_gg_motion(editor: &mut Editor, operator: Operator, count: usize) -> Re
                 RepeatAction::DeleteToFirstLine { target_line },
             )?;
         }
-        Operator::Lowercase | Operator::Uppercase | Operator::ToggleCase => {
+        Operator::Lowercase | Operator::Uppercase | Operator::ToggleCase | Operator::Surround => {
             apply_lines(editor, operator, start_line, end_line, cursor_before)?;
         }
     }

@@ -262,6 +262,32 @@ pub enum RepeatAction {
         origin_offset: usize,
         edits: Vec<Edit>,
     },
+    /// `ds<target>` — delete surrounding delimiter
+    SurroundDelete {
+        target: crate::surround::SurroundTarget,
+    },
+    /// `cs<old><new>` — change surrounding delimiter
+    SurroundChange {
+        target: crate::surround::SurroundTarget,
+        replacement: crate::surround::SurroundReplacement,
+    },
+    /// `yss<new>` — add surrounding delimiter to line(s)
+    SurroundAddLine {
+        count: usize,
+        replacement: crate::surround::SurroundReplacement,
+    },
+    /// `ys{textobj}<new>` — add surrounding delimiter around text object
+    SurroundAddTextObject {
+        object_type: TextObjectType,
+        count: usize,
+        replacement: crate::surround::SurroundReplacement,
+    },
+    /// `ys{motion}<new>` — add surrounding delimiter around motion
+    SurroundAddMotion {
+        motion: crate::motion_range::Motion,
+        count: usize,
+        replacement: crate::surround::SurroundReplacement,
+    },
 }
 
 impl RepeatAction {
@@ -295,6 +321,9 @@ impl RepeatAction {
             | Self::PasteBefore { count: n, .. }
             | Self::InsertSession { count: n, .. }
             | Self::OperatorMotion { count: n, .. }
+            | Self::SurroundAddLine { count: n, .. }
+            | Self::SurroundAddTextObject { count: n, .. }
+            | Self::SurroundAddMotion { count: n, .. }
             | Self::IndentLines { line_count: n, .. }
             | Self::DedentLines { line_count: n, .. } => *n = count,
             Self::DeleteTextObject { count: n, .. } | Self::OpenLine { count: n, .. } => *n = count,
@@ -636,10 +665,72 @@ impl RepeatAction {
                     }
                 }
             }
-            Self::PasteAfter { .. } | Self::PasteBefore { .. } | Self::OperatorMotion { .. } => {
+            Self::PasteAfter { .. }
+            | Self::PasteBefore { .. }
+            | Self::OperatorMotion { .. }
+            | Self::SurroundAddMotion { .. } => {
                 // Intentional no-op: these are intercepted in repeat_last_change()
                 // before execute() is called, because they need the Editor
-                // (registers, the last search, the last `f`).
+                // (registers, the last search, the last `f`, or motion resolution).
+            }
+            Self::SurroundDelete { target } => {
+                if let Some(spans) = crate::surround::find_surround(buffer, *target) {
+                    crate::surround::replace_spans_in_buffer(buffer, spans, "", "");
+                }
+            }
+            Self::SurroundChange {
+                target,
+                replacement,
+            } => {
+                if let Some(spans) = crate::surround::find_surround(buffer, *target) {
+                    crate::surround::replace_spans_in_buffer(
+                        buffer,
+                        spans,
+                        &replacement.open,
+                        &replacement.close,
+                    );
+                }
+            }
+            Self::SurroundAddLine { count, replacement } => {
+                let start_line = buffer.cursor().line();
+                if let Some((sl, sc, el, ec)) =
+                    crate::surround::trimmed_lines_range(buffer, start_line, *count)
+                {
+                    crate::surround::wrap_char_range_in_buffer(buffer, sl, sc, el, ec, replacement);
+                }
+            }
+            Self::SurroundAddTextObject {
+                object_type,
+                count,
+                replacement,
+            } => {
+                if let Some((range, linewise)) =
+                    object_type.resolve_for_operator(buffer, *count, false)
+                {
+                    if linewise {
+                        let last_line = if range.end_col.0 == 0 && range.end_line > range.start_line
+                        {
+                            range.end_line - 1
+                        } else {
+                            range.end_line
+                        };
+                        crate::surround::wrap_lines_block_in_buffer(
+                            buffer,
+                            range.start_line,
+                            last_line,
+                            replacement,
+                        );
+                    } else {
+                        crate::surround::wrap_char_range_in_buffer(
+                            buffer,
+                            range.start_line,
+                            range.start_col,
+                            range.end_line,
+                            range.end_col,
+                            replacement,
+                        );
+                    }
+                }
             }
             Self::OpenLine {
                 above,

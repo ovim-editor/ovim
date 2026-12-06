@@ -236,6 +236,19 @@ impl Editor {
                     return;
                 }
             }
+            RepeatAction::SurroundAddMotion {
+                motion,
+                count,
+                replacement,
+            } => {
+                let _ = crate::editor::input::surround::repeat_add_motion(
+                    self,
+                    *motion,
+                    *count,
+                    replacement,
+                );
+                return;
+            }
             _ => {}
         }
 
