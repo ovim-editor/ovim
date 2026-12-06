@@ -124,9 +124,8 @@ impl Editor {
         const MAX_LINES: usize = 50_000;
         let buffer = self.buffer();
         self.options.foldcolumn > 0
-            && buffer
-                .file_path()
-                .is_some_and(|path| !super::buffer_manager::is_scratch_path(path))
+            && !buffer.is_scratch()
+            && buffer.file_path().is_some()
             && buffer.line_count() <= MAX_LINES
     }
 

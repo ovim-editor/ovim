@@ -133,6 +133,7 @@ impl Buffer {
             display_name: None,
             indent_options: None,
             local_marks: Default::default(),
+            scratch: false,
         };
 
         // Don't enable syntax highlighting immediately - defer for lazy loading
@@ -199,6 +200,7 @@ impl Buffer {
         if self.line_ending == LineEnding::Mixed {
             self.line_ending = LineEnding::Lf;
         }
+        self.scratch = false;
         self.modified = false;
 
         // Update mtime after successful save
@@ -455,6 +457,9 @@ impl Buffer {
     /// Checks if the file has been modified externally since we loaded/saved it
     /// Returns Ok(true) if file changed, Ok(false) if unchanged, Err if can't determine
     pub fn check_external_modification(&self) -> Result<bool> {
+        if self.scratch {
+            return Ok(false);
+        }
         let file_path = self.file_path.as_ref().context("No file path set")?;
 
         let path = Path::new(file_path);
@@ -564,13 +569,22 @@ impl Buffer {
 mod external_change_tests {
     use super::*;
 
-    /// OV-00457: a scratch buffer (`[LspInfo]`) has a path that never exists
-    /// on disk; that is not an "external deletion".
+    /// OV-00457 / OV-00343: a scratch buffer (`[LspInfo]`) is never reported as
+    /// externally modified or deleted, whether or not a path exists on disk.
     #[test]
     fn scratch_buffer_is_not_reported_as_externally_deleted() {
         let mut buffer = Buffer::new_from_str("info");
+        buffer.set_scratch(true);
         buffer.set_file_path("/nonexistent-dir-ovim/[LspInfo]".to_string());
         assert!(!buffer.check_external_modification().unwrap());
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("[LspInfo]");
+        std::fs::write(&path, "unrelated file\n").unwrap();
+        let mut scratch_colliding = Buffer::new_from_str("info");
+        scratch_colliding.set_scratch(true);
+        scratch_colliding.set_file_path(path.to_string_lossy().into_owned());
+        assert!(!scratch_colliding.check_external_modification().unwrap());
     }
 
     #[test]

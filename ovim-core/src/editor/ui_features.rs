@@ -216,10 +216,11 @@ impl Editor {
     /// Requests gutter signs for a buffer the editor is adopting. Diffing runs
     /// in the background so large or untracked files never delay opening.
     pub(crate) fn request_buffer_git_status(&mut self, buffer: &crate::buffer::Buffer) {
+        if buffer.is_scratch() {
+            return;
+        }
         if let Some(path) = buffer.file_path() {
-            if !super::buffer_manager::is_scratch_path(path) {
-                self.spawn_git_refresh(path, false);
-            }
+            self.spawn_git_refresh(path, false);
         }
     }
 
@@ -227,12 +228,15 @@ impl Editor {
     /// `index` after its text was read from disk again. The reload clears
     /// both because they refer to lines of the old text.
     pub(crate) fn refresh_git_state_after_reload(&mut self, index: usize) {
-        let Some(path) = self.buffers.get(index).and_then(|b| b.file_path()) else {
+        let Some(buffer) = self.buffers.get(index) else {
             return;
         };
-        if super::buffer_manager::is_scratch_path(path) {
+        if buffer.is_scratch() {
             return;
         }
+        let Some(path) = buffer.file_path() else {
+            return;
+        };
         let path = path.to_string();
         self.spawn_git_refresh(&path, self.options.blame);
     }

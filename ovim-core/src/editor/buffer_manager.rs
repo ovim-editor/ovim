@@ -5,17 +5,6 @@ use crate::buffer::{Buffer, BufferId};
 use crate::change::Change;
 use anyhow::Result;
 
-/// Returns true if the path looks like a scratch buffer (e.g., `[LspInfo]`).
-/// Scratch buffer paths use the `[Title]` convention and should not pollute
-/// the `%` (current file) or `#` (alternate file) registers.
-pub(crate) fn is_scratch_path(path: &str) -> bool {
-    std::path::Path::new(path)
-        .file_name()
-        .and_then(|f| f.to_str())
-        .map(|f| f.starts_with('[') && f.ends_with(']'))
-        .unwrap_or(false)
-}
-
 /// Directory the language server materializes library (jar) sources into.
 const MATERIALIZED_SOURCES_DIR: &str = "hyperion-materialized-sources";
 
@@ -68,13 +57,9 @@ pub(crate) fn mark_library_source_read_only(buffer: &mut Buffer) {
 }
 
 /// Canonical identity of a buffer/URI path: absolute, symlinks resolved for
-/// the part that exists, lexically normalised for the rest. Scratch names
-/// (`[Title]`) are kept verbatim.
+/// the part that exists, lexically normalised for the rest.
 pub(crate) fn canonical_path_key(path: &str) -> std::path::PathBuf {
     let path = std::path::Path::new(path);
-    if is_scratch_path(&path.to_string_lossy()) {
-        return path.to_path_buf();
-    }
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -91,23 +76,12 @@ pub(crate) fn paths_identify_same_file(a: &str, b: &str) -> bool {
     a == b || canonical_path_key(a) == canonical_path_key(b)
 }
 
-/// Scratch identity for DATA-SAFETY decisions (quit protection, `:wa`).
-///
-/// The bracket-name heuristic alone would misclassify a REAL file whose
-/// basename happens to look like `[draft]`, silently excluding it from
-/// quit protection and `:wa` — data loss. Two signals mark a bracket-named
-/// buffer as a real document: the path exists on disk, or the buffer was
-/// ever loaded from / saved to disk (`file_mtime` recorded) — the latter
-/// keeps protection when an external process deletes or renames the file
-/// after load. Scratch buffers have neither. Residual edge (accepted): a
-/// brand-new never-written file literally named `[draft]`; the full fix is
-/// explicit scratch metadata on `Buffer` (OV-00343).
+/// True when `buffer` is an ephemeral scratch/presentation buffer (OV-00343).
+/// Backed by explicit metadata on [`Buffer`] rather than filename heuristics so
+/// real files whose basename happens to look like `[draft]` keep full quit
+/// protection, `:wa`, register tracking, LSP, and git integration.
 pub(crate) fn is_scratch_buffer(buffer: &crate::buffer::Buffer) -> bool {
-    buffer.file_path().is_some_and(|path| {
-        is_scratch_path(path)
-            && !std::path::Path::new(path).exists()
-            && buffer.file_mtime().is_none()
-    })
+    buffer.is_scratch()
 }
 
 impl Editor {
@@ -259,8 +233,8 @@ impl Editor {
                 self.tab_page_manager.current_tab_mut().definition_origin = None;
             }
             // Save current file to alternate file register (skip scratch buffers)
-            if let Some(current_path) = self.buffer().file_path() {
-                if !is_scratch_path(current_path) {
+            if !self.buffer().is_scratch() {
+                if let Some(current_path) = self.buffer().file_path() {
                     self.registers.set_alternate_file(current_path.to_string());
                 }
             }
@@ -279,8 +253,8 @@ impl Editor {
             self.clear_lsp_state();
 
             // Update current file register (skip scratch buffers like [LspInfo])
-            if let Some(new_path) = self.buffer().file_path() {
-                if !is_scratch_path(new_path) {
+            if !self.buffer().is_scratch() {
+                if let Some(new_path) = self.buffer().file_path() {
                     self.registers.set_current_file(new_path.to_string());
                 }
             }
@@ -294,13 +268,16 @@ impl Editor {
     pub fn next_buffer(&mut self) {
         if self.buffers.len() > 1 {
             // BUG FIX #4: Save old file path for didClose before switching
-            let old_file_path = self.buffer().file_path().map(|s| s.to_string());
+            let old_is_scratch = self.buffer().is_scratch();
+            let old_file_path = if old_is_scratch {
+                None
+            } else {
+                self.buffer().file_path().map(|s| s.to_string())
+            };
 
             // Save current file to alternate file register (skip scratch buffers)
             if let Some(current_path) = old_file_path.as_ref() {
-                if !is_scratch_path(current_path) {
-                    self.registers.set_alternate_file(current_path.to_string());
-                }
+                self.registers.set_alternate_file(current_path.to_string());
             }
 
             self.current_buffer_index = (self.current_buffer_index + 1) % self.buffers.len();
@@ -310,8 +287,8 @@ impl Editor {
             self.clear_lsp_state();
 
             // Update current file register (skip scratch buffers like [LspInfo])
-            if let Some(new_path) = self.buffer().file_path() {
-                if !is_scratch_path(new_path) {
+            if !self.buffer().is_scratch() {
+                if let Some(new_path) = self.buffer().file_path() {
                     self.registers.set_current_file(new_path.to_string());
                 }
             }
@@ -330,13 +307,16 @@ impl Editor {
     pub fn prev_buffer(&mut self) {
         if self.buffers.len() > 1 {
             // BUG FIX #4: Save old file path for didClose before switching
-            let old_file_path = self.buffer().file_path().map(|s| s.to_string());
+            let old_is_scratch = self.buffer().is_scratch();
+            let old_file_path = if old_is_scratch {
+                None
+            } else {
+                self.buffer().file_path().map(|s| s.to_string())
+            };
 
             // Save current file to alternate file register (skip scratch buffers)
             if let Some(current_path) = old_file_path.as_ref() {
-                if !is_scratch_path(current_path) {
-                    self.registers.set_alternate_file(current_path.to_string());
-                }
+                self.registers.set_alternate_file(current_path.to_string());
             }
 
             self.current_buffer_index = if self.current_buffer_index == 0 {
@@ -350,8 +330,8 @@ impl Editor {
             self.clear_lsp_state();
 
             // Update current file register (skip scratch buffers like [LspInfo])
-            if let Some(new_path) = self.buffer().file_path() {
-                if !is_scratch_path(new_path) {
+            if !self.buffer().is_scratch() {
+                if let Some(new_path) = self.buffer().file_path() {
                     self.registers.set_current_file(new_path.to_string());
                 }
             }
@@ -375,11 +355,12 @@ impl Editor {
         }
 
         // Remove current buffer (track sync state)
+        let is_scratch = self.buffer().is_scratch();
         if let Some(path) = self.buffer().file_path().map(|s| s.to_string()) {
             self.lsp.state.document_sync.remove(&path);
             // The server keeps documents open while their buffers are loaded;
             // deleting the buffer is what closes it.
-            if !is_scratch_path(&path) {
+            if !is_scratch {
                 self.queue_lsp_did_close(path);
             }
         }
@@ -415,6 +396,7 @@ impl Editor {
     /// The buffer is read-only and has no file path
     pub fn open_scratch_buffer(&mut self, title: &str, content: &str) {
         let mut buffer = Buffer::new_from_str(content);
+        buffer.set_scratch(true);
         buffer.set_read_only(true);
         // Use a special naming convention for scratch buffers
         // This won't be saved to disk since there's no actual file path
@@ -437,6 +419,7 @@ impl Editor {
         if self
             .buffers
             .get(self.current_buffer_index)
+            .filter(|buffer| !buffer.is_scratch())
             .and_then(|buffer| buffer.file_path())
             .is_some_and(|buf_path| buf_path == file_path)
         {
@@ -447,6 +430,9 @@ impl Editor {
             let Some(buffer) = self.buffers.get(index) else {
                 return false;
             };
+            if buffer.is_scratch() {
+                return false;
+            }
             if buffer.file_path() == Some(file_path) {
                 return true;
             }
@@ -1068,18 +1054,46 @@ mod tests {
         }
     }
 
-    #[test]
-    fn is_scratch_path_detects_bracket_names() {
-        // Absolute paths with bracket filenames are scratch buffers
-        assert!(is_scratch_path("/some/path/[LspInfo]"));
-        assert!(is_scratch_path("/Users/foo/[Diagnostics]"));
-        assert!(is_scratch_path("[Scratch]"));
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn explicit_scratch_metadata_separates_scratch_buffers_from_bracket_named_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let draft_path = dir.path().join("[draft]");
+        let draft_str = draft_path.to_string_lossy().to_string();
 
-        // Regular file paths are not scratch buffers
-        assert!(!is_scratch_path("/some/path/main.rs"));
-        assert!(!is_scratch_path("file.txt"));
-        assert!(!is_scratch_path("/path/to/[partial"));
-        assert!(!is_scratch_path("/path/to/partial]"));
+        // A brand-new, never-written buffer literally named `[draft]` is a real
+        // document — NOT a scratch buffer — and must keep quit protection, `:wa`,
+        // and `%` register tracking (OV-00343).
+        let mut editor = Editor::default();
+        editor.set_file_path(draft_str.clone());
+        editor
+            .buffer_mut()
+            .insert_text_at(0, crate::unicode::CharCol(0), "important notes");
+        assert!(!editor.buffer().is_scratch());
+        assert!(!is_scratch_buffer(editor.buffer()));
+        assert!(editor.any_buffer_modified());
+
+        // An actual scratch buffer is flagged explicitly, stays invisible to
+        // `find_buffer_by_path`, and does not trigger unsaved-changes prompts.
+        let mut scratch_only = Editor::default();
+        scratch_only.open_scratch_buffer("LspInfo", "server info");
+        scratch_only.buffer_mut().set_read_only(false);
+        scratch_only
+            .buffer_mut()
+            .insert_text_at(0, crate::unicode::CharCol(0), "note ");
+        assert!(scratch_only.buffer().is_scratch());
+        assert!(!scratch_only.any_buffer_modified());
+
+        editor.open_scratch_buffer("LspInfo", "server info");
+        assert!(editor.buffer().is_scratch());
+        assert!(is_scratch_buffer(editor.buffer()));
+        let scratch_path = editor.buffer().file_path().unwrap().to_string();
+        assert_eq!(editor.find_buffer_by_path(&scratch_path), None);
+        assert_eq!(editor.find_buffer_by_path(&draft_str), Some(0));
+
+        // Saving a scratch buffer to a real file clears its scratch flag.
+        let saved_path = dir.path().join("saved_info.txt");
+        editor.buffer_mut().save_as(&saved_path).expect("save_as");
+        assert!(!editor.buffer().is_scratch());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]

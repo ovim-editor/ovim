@@ -55,7 +55,7 @@ impl Editor {
             }
         }
         match self.buffer().file_path() {
-            Some(path) if !super::buffer_manager::is_scratch_path(path) => {
+            Some(path) if !self.buffer().is_scratch() => {
                 let path = Path::new(path);
                 path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
             }
@@ -439,10 +439,11 @@ impl Editor {
         text.push_str(&section("Untracked files", &context.untracked));
 
         // A fresh tab with an editable scratch buffer (never written to disk,
-        // ignored by the quit guard because of its bracketed name).
+        // ignored by the quit guard via explicit scratch metadata).
         self.clear_definition_returns();
         self.sync_current_tab_buffer();
         let mut buffer = crate::buffer::Buffer::new_from_str(&text);
+        buffer.set_scratch(true);
         buffer.set_file_path(COMMIT_BUFFER.to_string());
         let index = self.push_buffer(buffer);
         self.tab_page_manager.new_tab();
@@ -604,8 +605,8 @@ impl Editor {
     }
 
     fn refresh_git_after_commit(&mut self) {
-        if let Some(path) = self.buffer().file_path().map(str::to_string) {
-            if !super::buffer_manager::is_scratch_path(&path) {
+        if !self.buffer().is_scratch() {
+            if let Some(path) = self.buffer().file_path().map(str::to_string) {
                 self.git_branch = crate::git::branch_name(&path);
                 self.spawn_git_refresh(&path, self.options.blame);
             }

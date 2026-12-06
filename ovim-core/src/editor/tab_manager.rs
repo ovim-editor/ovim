@@ -65,6 +65,7 @@ impl Editor {
         // Create the scratch buffer; its `[Title]` file path doubles as the
         // derived tab title
         let mut buffer = Buffer::new_from_str(content);
+        buffer.set_scratch(true);
         buffer.set_read_only(true);
         buffer.set_file_path(format!("[{}]", title));
         let new_buffer_index = self.push_buffer(buffer);
@@ -87,6 +88,7 @@ impl Editor {
         self.sync_current_tab_buffer();
 
         let mut buffer = Buffer::new_from_str(content);
+        buffer.set_scratch(true);
         buffer.set_read_only(true);
         buffer.set_display_name(title);
         let new_buffer_index = self.push_buffer(buffer);

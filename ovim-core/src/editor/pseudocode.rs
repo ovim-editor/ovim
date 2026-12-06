@@ -109,6 +109,7 @@ impl Editor {
             index
         } else {
             let mut buffer = Buffer::new_from_str(&projection.text);
+            buffer.set_scratch(true);
             buffer.set_read_only(true);
             buffer.set_display_name(title);
             // No file path: this is never a save target or an LSP document.

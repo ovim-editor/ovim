@@ -139,6 +139,10 @@ pub struct Buffer {
     /// Marks `a`-`z`, `<` and `>`, kept in step with the text by the edit
     /// primitives.
     local_marks: marks::LocalMarks,
+    /// True for ephemeral UI/presentation buffers (`[LspInfo]`, diff views,
+    /// `[COMMIT_EDITMSG]`, walkthrough/pseudocode snapshots). Explicit flag
+    /// replaces `[Title]` filename heuristics (OV-00343).
+    pub(super) scratch: bool,
 }
 
 impl Buffer {
@@ -181,6 +185,7 @@ impl Buffer {
             display_name: None,
             indent_options: None,
             local_marks: marks::LocalMarks::default(),
+            scratch: false,
         }
     }
 
@@ -296,6 +301,7 @@ impl Buffer {
             display_name: None,
             indent_options: None,
             local_marks: marks::LocalMarks::default(),
+            scratch: false,
         }
     }
 
@@ -490,6 +496,24 @@ impl Buffer {
         self.display_name = Some(name.into());
     }
 
+    /// Returns true if this buffer is an ephemeral scratch/presentation view
+    /// rather than a file-backed document (OV-00343).
+    pub fn is_scratch(&self) -> bool {
+        self.scratch
+    }
+
+    /// Marks or clears this buffer as a scratch/presentation buffer.
+    pub fn set_scratch(&mut self, scratch: bool) {
+        self.scratch = scratch;
+        if let Some(path) = self.file_path.as_deref() {
+            self.canonical_file_path = Some(if scratch {
+                PathBuf::from(path)
+            } else {
+                crate::editor::buffer_manager::canonical_path_key(path)
+            });
+        }
+    }
+
     /// Sets the file path
     ///
     /// CRITICAL: This normalizes the path and should ONLY be called when:
@@ -502,8 +526,11 @@ impl Buffer {
         let path_buf = PathBuf::from(path);
         let absolute_path = file_io::normalize_path(&path_buf);
         let path_str = absolute_path.to_string_lossy().to_string();
-        self.canonical_file_path =
-            Some(crate::editor::buffer_manager::canonical_path_key(&path_str));
+        self.canonical_file_path = Some(if self.scratch {
+            PathBuf::from(&path_str)
+        } else {
+            crate::editor::buffer_manager::canonical_path_key(&path_str)
+        });
         self.file_path = Some(path_str);
     }
 

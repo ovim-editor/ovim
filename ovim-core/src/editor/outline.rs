@@ -176,11 +176,11 @@ impl Editor {
     }
 
     fn current_outline_file(&self) -> Option<String> {
-        let path = self.buffer().file_path()?;
-        if super::buffer_manager::is_scratch_path(path) {
+        let buffer = self.buffer();
+        if buffer.is_scratch() {
             return None;
         }
-        Some(path.to_string())
+        Some(buffer.file_path()?.to_string())
     }
 
     /// Recomputes the outline when the buffer changed and settled. Called from

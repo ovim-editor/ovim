@@ -97,10 +97,11 @@ impl Editor {
     }
 
     fn current_file_absolute(&self) -> Option<PathBuf> {
-        let path = self.buffer().file_path()?;
-        if super::buffer_manager::is_scratch_path(path) {
+        let buffer = self.buffer();
+        if buffer.is_scratch() {
             return None;
         }
+        let path = buffer.file_path()?;
         Path::new(path).canonicalize().ok()
     }
 

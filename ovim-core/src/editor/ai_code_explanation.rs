@@ -1363,6 +1363,7 @@ impl Editor {
             }
         };
         let mut buffer = crate::buffer::Buffer::new_from_str(&source);
+        buffer.set_scratch(true);
         buffer.set_read_only(true);
         buffer.enable_syntax_highlighting_for_path(&syntax_path);
         // Label the snapshot with the source file's name so the tab bar and
