@@ -1389,3 +1389,49 @@ async fn clicking_a_file_link_on_the_drawn_terminal_opens_its_source() {
     assert_eq!(editor.buffer().cursor().line(), 1);
     assert_eq!(editor.buffer().cursor().col().0, 1);
 }
+
+#[test]
+fn chat_panel_renders_claude_tool_summary_and_live_status() {
+    let mut editor = Editor::default();
+    editor
+        .open_ai_chat(ovim_core::ai::ChatOpts::default())
+        .unwrap();
+    let call = ToolCallInfo {
+        id: "toolu_bash_1".into(),
+        name: "Bash".into(),
+        arguments: serde_json::json!({
+            "command": "cargo test -p ovim-core",
+            "description": "Run core tests"
+        }),
+    };
+    if let Some(chat) = editor.ai_state.chat.as_mut() {
+        chat.waiting = true;
+        chat.streaming_tool_calls.push(call);
+    }
+
+    let theme = crate::syntax::Theme::default();
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal
+        .draw(|frame| {
+            super::render_chat_panel(frame, &mut editor, Rect::new(20, 0, 60, 22), &theme)
+        })
+        .unwrap();
+
+    let buffer = terminal.backend().buffer();
+    let rendered: String = (0..22)
+        .map(|row| {
+            (20..80)
+                .map(|col| buffer[(col, row)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        rendered.contains("Run core tests"),
+        "expected tool summary in chat panel, got:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("running bash"),
+        "should not fall back to generic 'running bash', got:\n{rendered}"
+    );
+}

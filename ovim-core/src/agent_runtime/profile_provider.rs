@@ -323,6 +323,7 @@ impl ProfileAgentSession {
             | StreamChunk::ExternalToolResult { .. }
             | StreamChunk::ExternalPermission { .. }
             | StreamChunk::ExternalSession(_)
+            | StreamChunk::ExternalStatus(_)
             | StreamChunk::ExternalPermissionCancelled => {
                 return Err(AgentProviderError::new(
                     "External agent events cannot enter Ovim's delegated inference loop",

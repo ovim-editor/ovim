@@ -249,6 +249,9 @@ enum Event {
     Session {
         id: String,
     },
+    Status {
+        text: String,
+    },
     Done,
     Error {
         message: String,
@@ -466,6 +469,7 @@ pub(crate) async fn stream(request: Request, tx: UnboundedSender<StreamChunk>) -
                 saw_session = true;
                 StreamChunk::ExternalSession(id)
             }
+            Event::Status { text } => StreamChunk::ExternalStatus(text),
             Event::Done => {
                 if !saw_session {
                     bail!("Claude runtime completed without a session checkpoint");

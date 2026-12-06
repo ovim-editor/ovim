@@ -273,3 +273,102 @@ test("rejects early EOF, missing checkpoint and malformed assistant blocks", asy
     await assert.rejects(run([{ ...result, session_id: "" }]), /no session ID/);
     await assert.rejects(run([{ type: "assistant", message: {} }]));
 });
+
+test("emits result fallback text only when final assistant text was not already emitted", async () => {
+    const fallback = await run([{ ...result, result: "Compacted session." }]);
+    assert.deepEqual(
+        fallback.events
+            .filter((event) => event.type === "text")
+            .map((event) => event.text),
+        ["Compacted session."],
+    );
+
+    const alreadyStreamed = await run([
+        delta("Already shown"),
+        assistant([text("Already shown")]),
+        { ...result, result: "Already shown" },
+    ]);
+    assert.deepEqual(
+        alreadyStreamed.events
+            .filter((event) => event.type === "text")
+            .map((event) => event.text),
+        ["Already shown"],
+    );
+});
+
+test("deduplicates repeated tool_use blocks, normalizes missing inputs, and skips unmatched results", async () => {
+    const { events } = await run([
+        assistant([
+            { type: "tool_use", id: "t-1", name: "Bash", input: null },
+        ]),
+        assistant([
+            { type: "tool_use", id: "t-1", name: "Bash", input: { command: "echo hi" } },
+        ]),
+        {
+            type: "user",
+            message: {
+                content: [
+                    { type: "tool_result", tool_use_id: "unknown-tool", content: "ignored" },
+                    { type: "tool_result", tool_use_id: "t-1", content: "ok" },
+                    { type: "tool_result", tool_use_id: "t-1", content: "duplicate" },
+                ],
+            },
+        },
+        { ...result, result: "All done." },
+    ]);
+    assert.deepEqual(
+        events.filter((event) => event.type === "tool_start"),
+        [{ type: "tool_start", id: "t-1", name: "Bash", input: {} }],
+    );
+    assert.deepEqual(
+        events.filter((event) => event.type === "tool_result"),
+        [{ type: "tool_result", id: "t-1", content: "ok", error: false }],
+    );
+    assert.deepEqual(
+        events.filter((event) => event.type === "text"),
+        [{ type: "text", text: "All done." }],
+    );
+});
+
+test("surfaces live status for tool preparation, progress, compaction, and subagents without leaking nested text", async () => {
+    const { events } = await run([
+        {
+            type: "stream_event",
+            event: {
+                type: "content_block_start",
+                content_block: { type: "tool_use", name: "Edit" },
+            },
+        },
+        { type: "tool_progress", tool_name: "Bash", elapsed_time_seconds: 12.4 },
+        { type: "system", subtype: "status", status: "compacting" },
+        assistant(
+            [
+                text("nested secret prose"),
+                {
+                    type: "tool_use",
+                    id: "sub-1",
+                    name: "Bash",
+                    input: { description: "Run unit tests" },
+                },
+            ],
+            { parent_tool_use_id: "agent-1" },
+        ),
+        result,
+    ]);
+    assert.deepEqual(
+        events.filter((event) => event.type === "text"),
+        [],
+    );
+    assert.deepEqual(
+        events
+            .filter((event) => event.type === "status")
+            .map((event) => event.text),
+        [
+            "Preparing Edit…",
+            "Running Bash (12s)…",
+            "Compacting conversation…",
+            "Subagent: Run unit tests",
+        ],
+    );
+});
+

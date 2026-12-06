@@ -93,23 +93,103 @@ export async function runTurn(request, query, emit, ask, signal) {
     const session = query({ prompt: prompt(), options });
     let streamedText = false;
     let streamedThinking = false;
+    let emittedTextSinceTool = false;
     let completed = false;
+    const seenToolIds = new Set();
+    const completedToolIds = new Set();
+    const compactStatus = (text) => {
+        const clean = String(text ?? "").replace(/\s+/g, " ").trim();
+        return clean.length > 72 ? `${clean.slice(0, 71)}…` : clean;
+    };
+    const summarizeNestedTool = (name, input) => {
+        const args = input && typeof input === "object" && !Array.isArray(input) ? input : {};
+        if (name === "Bash") return compactStatus(args.description || args.command || "Bash");
+        if (name === "Read" || name === "Edit" || name === "MultiEdit" || name === "Write") {
+            const file = typeof args.file_path === "string" ? args.file_path.split(/[\\/]/).filter(Boolean).slice(-2).join("/") : "";
+            return compactStatus(file ? `${name} ${file}` : name);
+        }
+        if (name === "Grep" || name === "Glob") {
+            return compactStatus(args.pattern ? `${name} ${args.pattern}` : name);
+        }
+        return compactStatus(args.description || name);
+    };
     try {
         for await (const message of session) {
             if (signal.aborted) throw new Error("Cancelled");
-            // Subagents have their own message streams; their parent tool result
-            // presents their outcome without mixing their text into the root reply.
-            if (message.parent_tool_use_id) continue;
+            // Subagents have their own message streams; never mix their text or
+            // tool blocks into the root reply, but surface lightweight status so
+            // long subagent runs stay visibly alive.
+            if (message.parent_tool_use_id) {
+                if (
+                    message.type === "assistant" &&
+                    Array.isArray(message.message?.content)
+                ) {
+                    for (const block of message.message.content) {
+                        if (block.type === "tool_use" && block.name) {
+                            emit({
+                                type: "status",
+                                text: `Subagent: ${summarizeNestedTool(block.name, block.input)}`,
+                            });
+                        }
+                    }
+                } else if (message.type === "tool_progress" && message.tool_name) {
+                    const secs = Math.round(Number(message.elapsed_time_seconds) || 0);
+                    emit({
+                        type: "status",
+                        text:
+                            secs > 0
+                                ? `Subagent: ${message.tool_name} (${secs}s)`
+                                : `Subagent: ${message.tool_name}`,
+                    });
+                }
+                continue;
+            }
             if (message.type === "stream_event") {
                 const event = message.event;
-                if (event.type === "content_block_delta") {
-                    if (event.delta.type === "text_delta") {
+                if (
+                    event?.type === "content_block_start" &&
+                    event.content_block?.type === "tool_use" &&
+                    event.content_block.name
+                ) {
+                    emit({
+                        type: "status",
+                        text: `Preparing ${event.content_block.name}…`,
+                    });
+                } else if (event?.type === "content_block_delta") {
+                    if (event.delta?.type === "text_delta") {
                         streamedText = true;
+                        if (event.delta.text) emittedTextSinceTool = true;
                         emit({ type: "text", text: event.delta.text });
-                    } else if (event.delta.type === "thinking_delta") {
+                    } else if (event.delta?.type === "thinking_delta") {
                         streamedThinking = true;
                         emit({ type: "thinking", text: event.delta.thinking });
                     }
+                }
+            } else if (message.type === "tool_progress") {
+                if (message.tool_name) {
+                    const secs = Math.round(Number(message.elapsed_time_seconds) || 0);
+                    emit({
+                        type: "status",
+                        text:
+                            secs > 0
+                                ? `Running ${message.tool_name} (${secs}s)…`
+                                : `Running ${message.tool_name}…`,
+                    });
+                }
+            } else if (message.type === "system") {
+                if (message.subtype === "status" && message.status) {
+                    const label =
+                        message.status === "compacting"
+                            ? "Compacting conversation…"
+                            : compactStatus(message.status);
+                    if (label) emit({ type: "status", text: label });
+                } else if (
+                    (message.subtype === "task_started" ||
+                        message.subtype === "task_progress") &&
+                    message.description
+                ) {
+                    const label = compactStatus(message.description);
+                    if (label) emit({ type: "status", text: label });
                 }
             } else if (message.type === "assistant") {
                 if (message.error) {
@@ -122,17 +202,28 @@ export async function runTurn(request, query, emit, ask, signal) {
                     );
                 }
                 for (const block of message.message.content) {
-                    if (block.type === "text" && !streamedText)
+                    if (block.type === "text" && !streamedText) {
+                        if (block.text) emittedTextSinceTool = true;
                         emit({ type: "text", text: block.text });
+                    }
                     if (block.type === "thinking" && !streamedThinking)
                         emit({ type: "thinking", text: block.thinking });
                     if (block.type === "tool_use") {
+                        if (!block.id || seenToolIds.has(block.id)) continue;
+                        seenToolIds.add(block.id);
+                        emittedTextSinceTool = false;
+                        const input =
+                            block.input &&
+                            typeof block.input === "object" &&
+                            !Array.isArray(block.input)
+                                ? block.input
+                                : {};
                         emit({ type: "message_end" });
                         emit({
                             type: "tool_start",
                             id: block.id,
                             name: block.name,
-                            input: block.input,
+                            input,
                         });
                     }
                 }
@@ -144,6 +235,13 @@ export async function runTurn(request, query, emit, ask, signal) {
             ) {
                 for (const block of message.message.content) {
                     if (block.type !== "tool_result") continue;
+                    if (
+                        !block.tool_use_id ||
+                        !seenToolIds.has(block.tool_use_id) ||
+                        completedToolIds.has(block.tool_use_id)
+                    )
+                        continue;
+                    completedToolIds.add(block.tool_use_id);
                     const content =
                         typeof block.content === "string"
                             ? block.content
@@ -165,6 +263,14 @@ export async function runTurn(request, query, emit, ask, signal) {
                 }
                 if (!message.session_id)
                     throw new Error("Claude Code returned no session ID");
+                if (
+                    !emittedTextSinceTool &&
+                    typeof message.result === "string" &&
+                    message.result.trim().length > 0
+                ) {
+                    emit({ type: "text", text: message.result });
+                    emit({ type: "message_end" });
+                }
                 emit({ type: "session", id: message.session_id });
                 completed = true;
                 break;

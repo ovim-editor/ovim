@@ -2445,3 +2445,79 @@ async fn approved_batch_shell_parks_and_matches_yolo_result_envelope() {
     assert!(body(&yolo_envelope).contains("approved path check"));
     assert_eq!(body(&yolo_envelope), body(&approved_envelope));
 }
+
+#[test]
+fn claude_tool_summaries_describe_actions_instead_of_raw_names() {
+    let editor = Editor::default();
+
+    let (kind, label) = editor.ai_chat_summarize_tool_call(&ToolCallInfo {
+        id: "t1".into(),
+        name: "Bash".into(),
+        arguments: serde_json::json!({
+            "command": "cargo test -p ovim-core",
+            "description": "Run core unit tests"
+        }),
+    });
+    assert_eq!(kind, crate::ai::chat_types::ToolSummaryKind::Other);
+    assert_eq!(label, "Run core unit tests");
+
+    let (_, cmd_only) = editor.ai_chat_summarize_tool_call(&ToolCallInfo {
+        id: "t2".into(),
+        name: "Bash".into(),
+        arguments: serde_json::json!({ "command": "git status -sb" }),
+    });
+    assert_eq!(cmd_only, "$ git status -sb");
+
+    let (read_kind, read_label) = editor.ai_chat_summarize_tool_call(&ToolCallInfo {
+        id: "t3".into(),
+        name: "Read".into(),
+        arguments: serde_json::json!({
+            "file_path": "/repo/ovim-core/src/editor/ai_chat_turn.rs",
+            "offset": 10,
+            "limit": 20
+        }),
+    });
+    assert_eq!(read_kind, crate::ai::chat_types::ToolSummaryKind::Read);
+    assert_eq!(read_label, "Read src/editor/ai_chat_turn.rs:10-29");
+
+    let (edit_kind, edit_label) = editor.ai_chat_summarize_tool_call(&ToolCallInfo {
+        id: "t4".into(),
+        name: "Edit".into(),
+        arguments: serde_json::json!({
+            "file_path": "/repo/ovim-core/src/editor/ai_chat_turn.rs",
+            "old_string": "old line",
+            "new_string": "new line 1\nnew line 2"
+        }),
+    });
+    assert_eq!(edit_kind, crate::ai::chat_types::ToolSummaryKind::Mutation);
+    assert_eq!(edit_label, "Edit src/editor/ai_chat_turn.rs +1 -0");
+
+    let (grep_kind, grep_label) = editor.ai_chat_summarize_tool_call(&ToolCallInfo {
+        id: "t5".into(),
+        name: "Grep".into(),
+        arguments: serde_json::json!({ "pattern": "ExternalStatus", "path": "ovim-core/src" }),
+    });
+    assert_eq!(grep_kind, crate::ai::chat_types::ToolSummaryKind::Search);
+    assert_eq!(grep_label, "Grep \"ExternalStatus\" in ovim-core/src");
+
+    let (_, mcp_label) = editor.ai_chat_summarize_tool_call(&ToolCallInfo {
+        id: "t6".into(),
+        name: "mcp__ovim_editor__open_file".into(),
+        arguments: serde_json::json!({ "path": "src/main.rs" }),
+    });
+    assert_eq!(mcp_label, "ovim_editor: open file: src/main.rs");
+
+    let err_summary = editor.build_tool_event_summary(
+        &ToolCallInfo {
+            id: "t7".into(),
+            name: "Bash".into(),
+            arguments: serde_json::json!({ "description": "Run tests" }),
+        },
+        &ToolResult::Error("exit code 1".into()),
+    );
+    assert_eq!(
+        err_summary.kind,
+        crate::ai::chat_types::ToolSummaryKind::Error
+    );
+    assert_eq!(err_summary.label, "Run tests — exit code 1");
+}

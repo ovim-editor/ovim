@@ -1901,3 +1901,50 @@ fn vector_feedback_rejects_non_strok_buffers() {
     assert!(draft_vector_feedback(&mut editor, "change this").is_err());
     assert!(editor.ai_state.chat.is_none());
 }
+
+#[test]
+fn snapshot_projects_claude_tool_summaries_and_live_status() {
+    let mut editor = Editor::new();
+    editor
+        .open_ai_chat(ovim_core::ai::chat_types::ChatOpts::default())
+        .unwrap();
+    let call = ovim_core::ai::chat_types::ToolCallInfo {
+        id: "toolu_bash_1".into(),
+        name: "Bash".into(),
+        arguments: serde_json::json!({
+            "command": "cargo test -p ovim-core",
+            "description": "Run core tests"
+        }),
+    };
+    let key = {
+        let chat = editor.ai_state.chat.as_ref().unwrap();
+        (chat.origin_buffer_id, chat.opts.name.clone())
+    };
+    let conv = editor
+        .ai_state
+        .conversations
+        .get_mut(&key)
+        .expect("active conversation");
+    conv.append_assistant_message_with_tools(String::new(), "claude".into(), vec![call.clone()]);
+    conv.append_tool_result("toolu_bash_1".into(), "ok".into());
+    if let Some(chat) = editor.ai_state.chat.as_mut() {
+        chat.waiting = true;
+        chat.streaming_tool_calls.push(call);
+    }
+
+    let chat = snapshot(&editor, 1).ai_chat.expect("chat projection");
+    assert_eq!(chat.live_status.as_deref(), Some("Run core tests…"));
+    let assistant = chat
+        .messages
+        .iter()
+        .find(|m| m.role == "assistant")
+        .expect("assistant tool call message");
+    assert_eq!(assistant.tools, vec!["Run core tests"]);
+    let tool = chat
+        .messages
+        .iter()
+        .find(|m| m.role == "tool")
+        .expect("tool result message");
+    assert_eq!(tool.tool_name.as_deref(), Some("Bash"));
+    assert_eq!(tool.tool_summary.as_deref(), Some("Run core tests"));
+}

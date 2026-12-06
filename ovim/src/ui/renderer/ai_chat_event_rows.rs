@@ -42,38 +42,6 @@ pub(super) fn fallback_tool_summary(message: &ChatMessage) -> (ToolSummaryKind, 
     )
 }
 
-pub(super) fn summarize_streaming_tool_call(tool_call: &ToolCallInfo) -> (ToolSummaryKind, String) {
-    match tool_call.name.as_str() {
-        "read_file_at_path" | "open_file" => {
-            let path = tool_call
-                .arguments
-                .get("path")
-                .and_then(|v| v.as_str())
-                .map(compact_tool_path)
-                .unwrap_or_else(|| "path".to_string());
-            let kind = if tool_call.name == "open_file" {
-                ToolSummaryKind::Navigation
-            } else {
-                ToolSummaryKind::Read
-            };
-            (kind, path)
-        }
-        "edit_range" | "insert_lines" | "delete_lines" => {
-            (ToolSummaryKind::Mutation, "editing".to_string())
-        }
-        "write_file_at_path" => (ToolSummaryKind::Mutation, "writing file".to_string()),
-        "create_file" => (ToolSummaryKind::Mutation, "creating file".to_string()),
-        "snapshot_file" => (ToolSummaryKind::Other, "snapshot file".to_string()),
-        "restore_file" => (ToolSummaryKind::Mutation, "restoring file".to_string()),
-        "search_project" | "list_files" => (ToolSummaryKind::Search, tool_call.name.clone()),
-        "read_diagnostics" | "read_project_diagnostics" => {
-            (ToolSummaryKind::Diagnostics, "diagnostics".to_string())
-        }
-        "select_text" => (ToolSummaryKind::Navigation, "selecting text".to_string()),
-        _ => (ToolSummaryKind::Other, tool_call.name.clone()),
-    }
-}
-
 pub(super) fn render_tool_event_row(
     panel_width: usize,
     label: &str,
@@ -239,17 +207,6 @@ pub(super) fn render_queued_input_row(
         format!("{display}{}", " ".repeat(padding)),
         style,
     ))
-}
-
-fn compact_tool_path(path: &str) -> String {
-    let normalized = path.replace('\\', "/");
-    let parts: Vec<&str> = normalized.split('/').filter(|p| !p.is_empty()).collect();
-    if parts.is_empty() {
-        return ".".to_string();
-    }
-    let keep = 3usize.min(parts.len());
-    let tail = parts[parts.len() - keep..].join("/");
-    compact_tool_text(&tail, 42)
 }
 
 fn compact_tool_text(text: &str, max_width: usize) -> String {

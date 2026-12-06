@@ -360,6 +360,7 @@ async fn run_prompt_step(
             | crate::ai::StreamChunk::ExternalToolResult { .. }
             | crate::ai::StreamChunk::ExternalPermission { .. }
             | crate::ai::StreamChunk::ExternalSession(_)
+            | crate::ai::StreamChunk::ExternalStatus(_)
             | crate::ai::StreamChunk::ExternalPermissionCancelled => {
                 anyhow::bail!("External agent events cannot enter Ovim's workflow inference loop");
             }

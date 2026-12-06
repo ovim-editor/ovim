@@ -58,6 +58,105 @@ impl Editor {
             })
     }
 
+    /// Human-readable summary of a tool call for both Ovim built-in tools and
+    /// external-agent tools (such as Claude Code's `Bash`/`Read`/`Edit`/`Grep`).
+    pub fn ai_chat_summarize_tool_call(&self, tc: &ToolCallInfo) -> (ToolSummaryKind, String) {
+        self.summarize_tool_call_parts(tc)
+    }
+
+    /// Currently active external-agent tool calls in start order.
+    pub fn ai_chat_running_external_tools(&self) -> Vec<&ToolCallInfo> {
+        self.ai_state
+            .chat
+            .as_ref()
+            .and_then(|chat| chat.external_agent.as_ref())
+            .map(|state| state.running_tools())
+            .unwrap_or_default()
+    }
+
+    /// Short live status describing what the active AI turn is currently doing,
+    /// or `None` when the chat is idle.
+    pub fn ai_chat_live_status(&self) -> Option<String> {
+        let chat = self.ai_state.chat.as_ref()?;
+        match chat.activity() {
+            super::AiChatActivity::Idle => None,
+            super::AiChatActivity::WaitingToolApproval => {
+                if self.ai_chat_has_external_question() {
+                    Some("Waiting for your answer…".to_string())
+                } else {
+                    Some("Waiting for approval…".to_string())
+                }
+            }
+            super::AiChatActivity::WaitingFolderApproval => {
+                Some("Waiting for folder approval…".to_string())
+            }
+            super::AiChatActivity::WaitingCodeExplanation => {
+                Some("Waiting on walkthrough…".to_string())
+            }
+            super::AiChatActivity::ClassifyingTool => Some("Reviewing command…".to_string()),
+            super::AiChatActivity::RunningShell | super::AiChatActivity::RunningExternalTool => {
+                let external_status = chat
+                    .external_agent
+                    .as_ref()
+                    .and_then(|state| state.status.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(status) = external_status {
+                    if status.starts_with("Subagent:") || status.starts_with("Compacting") {
+                        return Some(status.to_string());
+                    }
+                    if let Some(last_tool) = self.ai_chat_running_external_tools().last().copied() {
+                        let (_, summary) = self.summarize_tool_call_parts(last_tool);
+                        if let Some(secs) = status
+                            .rsplit_once('(')
+                            .and_then(|(_, rest)| rest.strip_suffix(")…"))
+                            .filter(|s| s.ends_with('s'))
+                        {
+                            return Some(format!("{summary} ({secs})…"));
+                        }
+                        return Some(format!("{summary}…"));
+                    }
+                    return Some(status.to_string());
+                }
+                if let Some(last_tool) = self.ai_chat_running_external_tools().last().copied() {
+                    let (_, summary) = self.summarize_tool_call_parts(last_tool);
+                    return Some(format!("{summary}…"));
+                }
+                if let Some(last_tool) = chat.streaming_tool_calls.last() {
+                    if let Some(label) = self.ai_shell_process_row_label(&last_tool.id) {
+                        return Some(label);
+                    }
+                    let (_, summary) = self.summarize_tool_call_parts(last_tool);
+                    return Some(format!("{summary}…"));
+                }
+                Some("Working…".to_string())
+            }
+            super::AiChatActivity::Inference => {
+                if let Some(status) = chat
+                    .external_agent
+                    .as_ref()
+                    .and_then(|state| state.status.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    return Some(status.to_string());
+                }
+                if let Some(last_tool) = chat.streaming_tool_calls.last() {
+                    let (_, summary) = self.summarize_tool_call_parts(last_tool);
+                    return Some(format!("{summary}…"));
+                }
+                if chat
+                    .streaming_thinking
+                    .as_deref()
+                    .is_some_and(|t| !t.trim().is_empty())
+                {
+                    return Some("Thinking…".to_string());
+                }
+                Some("Working…".to_string())
+            }
+        }
+    }
+
     pub fn ai_chat_is_tool_event_expanded(&self, tool_call_id: &str) -> bool {
         self.ai_state
             .chat

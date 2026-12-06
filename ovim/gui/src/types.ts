@@ -219,6 +219,7 @@ export interface GuiAiChat {
     comprehensionPolicy: "off" | "publish" | "commit";
     comprehensionCheckpoint?: string;
     activity: string;
+    liveStatus?: string;
     waiting: boolean;
     input: string;
     inputCursor: number;
@@ -253,6 +254,7 @@ export interface GuiAiChat {
         attachment?: string;
         model?: string;
         toolName?: string;
+        toolSummary?: string;
         replayToolCallId?: string;
         replayLabel?: string;
         tools: string[];

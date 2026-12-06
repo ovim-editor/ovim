@@ -253,14 +253,21 @@ export const ChatActivityGroup = (props: {
                 />
                 <span>
                     <small>{props.item.live ? "Working" : "Activity"}</small>
-                    <b>{activitySummary(props.item.entries)}</b>
+                    <b>
+                        {activitySummary(
+                            props.item.entries,
+                            props.item.live ? props.item.status : undefined,
+                        )}
+                    </b>
                 </span>
-                <em>
-                    {props.item.entries.length}{" "}
-                    {props.item.entries.length === 1 ? "step" : "steps"}
-                </em>
+                <Show when={props.item.entries.length > 0}>
+                    <em>
+                        {props.item.entries.length}{" "}
+                        {props.item.entries.length === 1 ? "step" : "steps"}
+                    </em>
+                </Show>
             </summary>
-            <Show when={expanded()}>
+            <Show when={expanded() && props.item.entries.length > 0}>
                 <div class="chat-activity-history">
                     <For each={props.item.entries}>
                         {(entry) => (
@@ -271,7 +278,9 @@ export const ChatActivityGroup = (props: {
                                 <header>
                                     <b>
                                         {entry.role === "tool"
-                                            ? entry.toolName || "Tool result"
+                                            ? entry.toolSummary ||
+                                              entry.toolName ||
+                                              "Tool result"
                                             : entry.role}
                                     </b>
                                     <small>
@@ -840,6 +849,7 @@ export type ChatTranscriptItem =
           id: string;
           entries: ChatActivityEntry[];
           live: boolean;
+          status?: string;
       };
 
 const isActivityMessage = (message: GuiChatMessage) =>
@@ -854,6 +864,8 @@ export const chatTranscriptItems = (
     streamingThinking?: string,
     thinkingLive = false,
     workLive = thinkingLive,
+    liveStatus?: string,
+    hasStreamingContent = false,
 ): ChatTranscriptItem[] => {
     const items: ChatTranscriptItem[] = [];
     let active: Extract<ChatTranscriptItem, { kind: "activity" }> | undefined;
@@ -877,6 +889,7 @@ export const chatTranscriptItems = (
             items.push(active);
         }
     }
+    const trimmedStatus = liveStatus?.trim() || undefined;
     if (thinkingLive) {
         const liveThinking: ChatActivityEntry = {
             id: "streaming-thinking",
@@ -890,17 +903,30 @@ export const chatTranscriptItems = (
         if (active) {
             active.entries.push(liveThinking);
             active.live = true;
+            active.status = streamingThinking?.trim()
+                ? undefined
+                : trimmedStatus;
         } else {
             active = {
                 kind: "activity",
                 id: "activity:streaming-thinking",
                 entries: [liveThinking],
                 live: true,
+                status: streamingThinking?.trim() ? undefined : trimmedStatus,
             };
             items.push(active);
         }
     } else if (workLive && active) {
         active.live = true;
+        active.status = trimmedStatus;
+    } else if (workLive && !hasStreamingContent) {
+        items.push({
+            kind: "activity",
+            id: "activity:working",
+            entries: [],
+            live: true,
+            status: trimmedStatus || "Working…",
+        });
     }
     return items;
 };
@@ -917,6 +943,7 @@ const sameChatMessage = (left: GuiChatMessage, right: GuiChatMessage) =>
     left.content === right.content &&
     left.model === right.model &&
     left.toolName === right.toolName &&
+    left.toolSummary === right.toolSummary &&
     left.replayToolCallId === right.replayToolCallId &&
     left.replayLabel === right.replayLabel &&
     sameStrings(left.tools, right.tools) &&
@@ -941,6 +968,7 @@ export const retainTranscriptItems = (
             item.kind === "activity" &&
             prior.kind === "activity" &&
             prior.live === item.live &&
+            prior.status === item.status &&
             prior.entries.length === item.entries.length &&
             prior.entries.every((entry, index) =>
                 sameChatMessage(entry, item.entries[index]),
@@ -961,39 +989,82 @@ const lastActivityEntry = (
     return undefined;
 };
 
-export const activitySummary = (entries: ChatActivityEntry[]) => {
+const summarizeThinkingLine = (content: string) => {
+    const summary =
+        content
+            .split("\n")
+            .map((line) => line.trim())
+            .filter(Boolean)
+            .at(-1) || "Thinking…";
+    return (
+        summary
+            .replace(/^#{1,6}\s+/, "")
+            .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+            .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+            .replace(/[*_~`]+/g, "")
+            .trim() || "Thinking…"
+    );
+};
+
+const formatToolCallSummary = (tools: string[]) => {
+    const joined = tools.join(", ");
+    return tools.some((tool) => tool.includes(" "))
+        ? joined
+        : `Calling ${joined}`;
+};
+
+export const activitySummary = (
+    entries: ChatActivityEntry[],
+    liveStatus?: string,
+) => {
+    const liveThinking = lastActivityEntry(
+        entries,
+        (entry) =>
+            Boolean(entry.live) &&
+            entry.role === "thinking" &&
+            Boolean(entry.content.trim()),
+    );
+    if (liveThinking) {
+        return summarizeThinkingLine(liveThinking.content);
+    }
+    const trimmedStatus = liveStatus?.trim();
+    if (
+        trimmedStatus &&
+        (trimmedStatus !== "Working…" || entries.length === 0)
+    ) {
+        return trimmedStatus;
+    }
+    const latest = entries.at(-1);
+    if (latest?.role === "tool" && latest.toolSummary) {
+        return latest.toolSummary;
+    }
+    if (
+        latest?.role === "assistant" &&
+        latest.tools.length > 0 &&
+        !latest.content.trim()
+    ) {
+        return formatToolCallSummary(latest.tools);
+    }
     const latestThinking = lastActivityEntry(
         entries,
         (entry) => entry.role === "thinking" && Boolean(entry.content.trim()),
     );
     if (latestThinking) {
-        const summary =
-            latestThinking.content
-                .split("\n")
-                .map((line) => line.trim())
-                .filter(Boolean)
-                .at(-1) || "Thinking…";
-        return (
-            summary
-                .replace(/^#{1,6}\s+/, "")
-                .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-                .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-                .replace(/[*_~`]+/g, "")
-                .trim() || "Thinking…"
-        );
+        return summarizeThinkingLine(latestThinking.content);
     }
-    const latestToolCall = lastActivityEntry(
-        entries,
-        (entry) => entry.tools.length > 0,
-    );
-    if (latestToolCall) return `Calling ${latestToolCall.tools.join(", ")}`;
     const latestTool = lastActivityEntry(
         entries,
         (entry) => entry.role === "tool",
     );
+    if (latestTool?.toolSummary) return latestTool.toolSummary;
+    const latestToolCall = lastActivityEntry(
+        entries,
+        (entry) => entry.tools.length > 0,
+    );
+    if (latestToolCall) return formatToolCallSummary(latestToolCall.tools);
     return latestTool?.toolName
         ? `Completed ${latestTool.toolName}`
-        : "Agent activity";
+        : trimmedStatus || "Agent activity";
 };
 
 export const toolResultSummary = (content: string) => {
@@ -1094,7 +1165,11 @@ export const ChatMessageView = (props: {
                     <summary>
                         <Icon name="chevron-right" size={16} />
                         <span>
-                            <b>{props.message.toolName || "Tool result"}</b>
+                            <b>
+                                {props.message.toolSummary ||
+                                    props.message.toolName ||
+                                    "Tool result"}
+                            </b>
                             <small>
                                 {toolResultSummary(props.message.content)}
                             </small>
@@ -1170,6 +1245,8 @@ export const ChatPanel = (props: {
                     props.chat.streamingThinking,
                     props.chat.thinkingLive,
                     props.chat.activity !== "idle",
+                    props.chat.liveStatus,
+                    Boolean(props.chat.streaming),
                 ),
             ),
         [],
@@ -1208,6 +1285,7 @@ export const ChatPanel = (props: {
             latest?.content.length ?? 0,
             props.chat.streaming?.length ?? 0,
             props.chat.streamingThinking?.length ?? 0,
+            props.chat.liveStatus ?? "",
             queued.length,
             queued.at(-1)?.content.length ?? 0,
             props.chat.approval?.length ?? 0,

@@ -326,10 +326,10 @@ pub(super) fn ai_chat(editor: &Editor) -> Option<GuiAiChat> {
                 )
             })
             .unwrap_or_default();
-        let tool_names = messages
+        let tool_calls_by_id = messages
             .iter()
             .flat_map(|message| message.tool_calls.iter())
-            .map(|tool| (tool.id.as_str(), tool.name.as_str()))
+            .map(|tool| (tool.id.as_str(), tool))
             .collect::<std::collections::HashMap<_, _>>();
         let selected_queued_id = editor.ai_chat_history_selected_queued_id();
         GuiAiChat {
@@ -367,6 +367,7 @@ pub(super) fn ai_chat(editor: &Editor) -> Option<GuiAiChat> {
                 .ai_chat_comprehension_checkpoint_summary()
                 .map(str::to_string),
             activity: editor.ai_chat_activity().as_str().to_string(),
+            live_status: editor.ai_chat_live_status(),
             waiting: editor.ai_chat_waiting(),
             input: editor.ai_chat_input().to_string(),
             input_cursor: editor.ai_chat_input_cursor(),
@@ -420,8 +421,18 @@ pub(super) fn ai_chat(editor: &Editor) -> Option<GuiAiChat> {
                         tool_name: message
                             .tool_call_id
                             .as_deref()
-                            .and_then(|id| tool_names.get(id).copied())
-                            .map(str::to_string),
+                            .and_then(|id| tool_calls_by_id.get(id))
+                            .map(|tool| tool.name.clone()),
+                        tool_summary: message.tool_call_id.as_deref().and_then(|id| {
+                            editor
+                                .ai_chat_tool_event_summary(id)
+                                .map(|summary| summary.label.clone())
+                                .or_else(|| {
+                                    tool_calls_by_id
+                                        .get(id)
+                                        .map(|tool| editor.ai_chat_summarize_tool_call(tool).1)
+                                })
+                        }),
                         replay_tool_call_id: message
                             .tool_call_id
                             .as_deref()
@@ -436,7 +447,7 @@ pub(super) fn ai_chat(editor: &Editor) -> Option<GuiAiChat> {
                             .tool_calls
                             .iter()
                             .take(24)
-                            .map(|tool| tool.name.clone())
+                            .map(|tool| editor.ai_chat_summarize_tool_call(tool).1)
                             .collect(),
                         images: projected_image_names(&message.images),
                     }

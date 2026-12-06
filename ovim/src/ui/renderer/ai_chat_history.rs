@@ -16,10 +16,10 @@ use super::ai_chat_bubble::{
 };
 use super::ai_chat_event_rows::{
     fallback_tool_summary, is_hidden_tool_only_assistant, render_queued_input_row,
-    render_tool_event_details, render_tool_event_row, summarize_streaming_tool_call,
+    render_tool_event_details, render_tool_event_row,
 };
 use super::ai_chat_style::{BG_PANEL, TEXT_DIM};
-use super::ai_chat_text::{center_text, text_display_width};
+use super::ai_chat_text::{center_text, text_display_width, truncate_with_ellipsis};
 use super::line_cache::{CachedChatBubble, CachedChatImage, LineRenderCache};
 
 // ---------------------------------------------------------------------------
@@ -41,13 +41,20 @@ pub(super) fn render_message_history(
     let messages = editor.ai_chat_messages();
     let has_agent_cards = agent_snapshot.is_some_and(|snapshot| !snapshot.agents.is_empty());
     let has_live_shells = !editor.ai_chat_live_shell_tool_ids().is_empty();
+    let has_running_external_tools = !editor.ai_chat_running_external_tools().is_empty();
     let has_streaming = editor
         .ai_chat_streaming_content()
         .is_some_and(|content| !content.is_empty())
         || editor
             .ai_chat_streaming_thinking()
             .is_some_and(|thinking| !thinking.is_empty());
-    if messages.is_empty() && !has_agent_cards && !has_live_shells && !has_streaming {
+    if messages.is_empty()
+        && !has_agent_cards
+        && !has_live_shells
+        && !has_running_external_tools
+        && !has_streaming
+        && !editor.ai_chat_waiting()
+    {
         editor.render_cache.ai_chat_last_total_rows = 0;
         editor.render_cache.ai_chat_last_visible_start_row = 0;
         editor.render_cache.ai_chat_last_visible_end_row = 0;
@@ -352,37 +359,59 @@ pub(super) fn render_message_history(
         }
     }
 
-    // Tool call status rows during tool execution
-    if let Some(chat) = editor.ai_state.chat.as_ref() {
-        if !chat.streaming_tool_calls.is_empty() {
-            let selected_shell = editor
-                .ai_chat_history_selected_shell_tool_id()
-                .map(str::to_owned);
+    // Tool call status rows during tool execution (built-in and external agents).
+    let pending_tool_rows: Vec<(
+        String,
+        bool,
+        ovim_core::ai::chat_types::ToolSummaryKind,
+        String,
+    )> = {
+        let mut rows = Vec::new();
+        let mut seen_ids = Vec::new();
+        if let Some(chat) = editor.ai_state.chat.as_ref() {
             for tc in &chat.streaming_tool_calls {
-                let (kind, label) = summarize_streaming_tool_call(tc);
+                let (kind, label) = editor.ai_chat_summarize_tool_call(tc);
                 let status_text = editor
                     .ai_shell_process_row_label(&tc.id)
                     .unwrap_or_else(|| format!("running {label}"));
-                let row_start = rendered_lines.len();
-                rendered_lines.push((
-                    render_tool_event_row(
-                        panel_width,
-                        &status_text,
-                        kind,
-                        focus == ChatFocus::MessageHistory
-                            && selected_shell.as_deref() == Some(tc.id.as_str()),
-                        true,
-                        false,
-                        None,
-                    ),
+                seen_ids.push(tc.id.clone());
+                rows.push((tc.id.clone(), tc.name == "bash", kind, status_text));
+            }
+        }
+        for tc in editor.ai_chat_running_external_tools() {
+            if seen_ids.iter().any(|id| id == &tc.id) {
+                continue;
+            }
+            let (kind, label) = editor.ai_chat_summarize_tool_call(tc);
+            rows.push((tc.id.clone(), false, kind, label));
+        }
+        rows
+    };
+    if !pending_tool_rows.is_empty() {
+        let selected_shell = editor
+            .ai_chat_history_selected_shell_tool_id()
+            .map(str::to_owned);
+        let live_shells = editor.ai_chat_live_shell_tool_ids();
+        for (tool_id, is_builtin_bash, kind, status_text) in pending_tool_rows {
+            let row_start = rendered_lines.len();
+            rendered_lines.push((
+                render_tool_event_row(
+                    panel_width,
+                    &status_text,
+                    kind,
+                    focus == ChatFocus::MessageHistory
+                        && selected_shell.as_deref() == Some(tool_id.as_str()),
+                    true,
                     false,
-                ));
-                if tc.name == "bash" && editor.ai_chat_live_shell_tool_ids().contains(&tc.id) {
-                    editor
-                        .render_cache
-                        .ai_chat_last_shell_row_spans
-                        .push((row_start, rendered_lines.len()));
-                }
+                    None,
+                ),
+                false,
+            ));
+            if is_builtin_bash && live_shells.contains(&tool_id) {
+                editor
+                    .render_cache
+                    .ai_chat_last_shell_row_spans
+                    .push((row_start, rendered_lines.len()));
             }
         }
     }
@@ -426,8 +455,13 @@ pub(super) fn render_message_history(
     // standalone animated row after the latest visible event for the entire
     // time the agent is working.
     if editor.ai_chat_waiting() {
+        let live_status = editor.ai_chat_live_status();
         rendered_lines.push((
-            render_working_indicator(panel_width, editor.ai_chat_working_animation_frame()),
+            render_working_indicator(
+                panel_width,
+                editor.ai_chat_working_animation_frame(),
+                live_status.as_deref(),
+            ),
             false,
         ));
     }
@@ -601,17 +635,22 @@ struct HistoryImagePlacement {
 // Waiting Indicator
 // ---------------------------------------------------------------------------
 
-fn render_working_indicator(width: usize, frame: usize) -> Line<'static> {
+fn render_working_indicator(width: usize, frame: usize, status: Option<&str>) -> Line<'static> {
     const FRAMES: [&str; 8] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"];
-    let text = format!("  {} Working", FRAMES[frame % FRAMES.len()]);
+    let label = status
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Working");
+    let raw = format!("  {} {label}", FRAMES[frame % FRAMES.len()]);
+    let text = truncate_with_ellipsis(&raw, width);
+    let used = text_display_width(&text);
     let mut spans = vec![Span::styled(
-        text.clone(),
+        text,
         Style::default()
             .fg(Color::Rgb(120, 140, 180))
             .bg(BG_PANEL)
             .add_modifier(Modifier::DIM),
     )];
-    let used = text_display_width(&text);
     if used < width {
         spans.push(Span::styled(
             " ".repeat(width - used),

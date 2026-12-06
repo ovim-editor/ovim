@@ -13,7 +13,9 @@ pub(crate) struct ExternalAgentState {
     pub root: std::path::PathBuf,
     pub permission: Option<ExternalPermission>,
     pub session_id: Option<String>,
+    pub status: Option<String>,
     tools: HashMap<String, (ToolCallInfo, crate::agent_runtime::PendingToolRef)>,
+    tool_order: Vec<String>,
     checkpoint: Option<(Arc<RunCatalog>, ProviderSessionKey)>,
     configuration: String,
 }
@@ -21,6 +23,13 @@ pub(crate) struct ExternalAgentState {
 impl ExternalAgentState {
     pub(crate) fn has_running_tools(&self) -> bool {
         !self.tools.is_empty()
+    }
+
+    pub(crate) fn running_tools(&self) -> Vec<&ToolCallInfo> {
+        self.tool_order
+            .iter()
+            .filter_map(|id| self.tools.get(id).map(|(call, _)| call))
+            .collect()
     }
 }
 
@@ -467,7 +476,9 @@ impl Editor {
             root: cwd,
             permission: None,
             session_id: None,
+            status: None,
             tools: HashMap::new(),
+            tool_order: Vec::new(),
             checkpoint,
             configuration,
         });
@@ -504,6 +515,32 @@ impl Editor {
         }
     }
 
+    pub(crate) fn set_external_status(&mut self, text: String) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Some(state) = self
+            .ai_state
+            .chat
+            .as_mut()
+            .and_then(|chat| chat.external_agent.as_mut())
+        {
+            state.status = Some(trimmed.to_owned());
+        }
+    }
+
+    pub(crate) fn clear_external_status(&mut self) {
+        if let Some(state) = self
+            .ai_state
+            .chat
+            .as_mut()
+            .and_then(|chat| chat.external_agent.as_mut())
+        {
+            state.status = None;
+        }
+    }
+
     pub(crate) fn observe_external_tool(
         &mut self,
         mut call: ToolCallInfo,
@@ -526,7 +563,9 @@ impl Editor {
             .and_then(|chat| chat.external_agent.as_ref())
             .context("Tool observation without an external agent")?;
         if state.tools.contains_key(&call.id) {
-            bail!("Duplicate Claude tool ID: {}", call.id);
+            // Cumulative SDK snapshots can re-announce an already active tool;
+            // ignore duplicates instead of aborting the live turn.
+            return Ok(());
         }
         self.flush_ai_runtime_stream_segments();
         self.commit_partial_streaming(model);
@@ -558,6 +597,8 @@ impl Editor {
             .as_mut()
             .and_then(|chat| chat.external_agent.as_mut())
         {
+            state.status = None;
+            state.tool_order.push(call.id.clone());
             state.tools.insert(call.id.clone(), (call, tool));
         }
         Ok(())
@@ -569,13 +610,30 @@ impl Editor {
         mut content: String,
         mut error: bool,
     ) -> Result<()> {
-        let (call, tool) = self
+        let Some((call, tool)) = self
             .ai_state
             .chat
             .as_mut()
             .and_then(|chat| chat.external_agent.as_mut())
-            .and_then(|state| state.tools.remove(&id))
-            .context("Claude result has no matching tool observation")?;
+            .and_then(|state| {
+                let removed = state.tools.remove(&id);
+                if removed.is_some() {
+                    state.tool_order.retain(|item| item != &id);
+                    if state.tools.is_empty() {
+                        state.status = None;
+                    }
+                }
+                removed
+            })
+        else {
+            // Unmatched or duplicate tool results (e.g. server-side or
+            // subagent results) must not abort the user's live turn.
+            crate::log_warn!(
+                "claude_code",
+                "Ignoring unmatched Claude tool result for tool ID {id}"
+            );
+            return Ok(());
+        };
         if call.name == "explain_with_codebase" {
             self.bind_editor_walkthrough_result(&call.id, &content);
         }
@@ -677,7 +735,11 @@ impl Editor {
             .chat
             .as_mut()
             .and_then(|chat| chat.external_agent.as_mut())
-            .map(|state| std::mem::take(&mut state.tools))
+            .map(|state| {
+                state.tool_order.clear();
+                state.status = None;
+                std::mem::take(&mut state.tools)
+            })
             .unwrap_or_default();
         for (id, (_, tool)) in tools {
             if let Err(error) = self.ai_state.agent_runtime.mark_tool_outcome_unknown(
@@ -742,7 +804,9 @@ pub(super) mod tests {
             root: std::env::current_dir().unwrap(),
             permission: None,
             session_id: None,
+            status: None,
             tools: HashMap::new(),
+            tool_order: Vec::new(),
             checkpoint: None,
             configuration: "test".into(),
         });
@@ -1087,5 +1151,78 @@ pub(super) mod tests {
         drop(editor);
         tokio::task::yield_now().await;
         assert!(task.is_finished());
+    }
+
+    #[tokio::test]
+    async fn external_agent_survives_duplicate_and_unmatched_tool_events_and_tracks_live_status() {
+        let mut editor = editor();
+        let tx = attach(&mut editor);
+
+        tx.send(StreamChunk::ExternalStatus("Preparing Bash…".into()))
+            .unwrap();
+        editor.poll_pending_ai_chat_job();
+        assert_eq!(
+            editor.ai_chat_live_status().as_deref(),
+            Some("Preparing Bash…")
+        );
+
+        let call = ToolCallInfo {
+            id: "toolu_1".into(),
+            name: "Bash".into(),
+            arguments: json!({ "command": "cargo test", "description": "Run cargo test" }),
+        };
+        tx.send(StreamChunk::ExternalToolStart(call.clone()))
+            .unwrap();
+        editor.poll_pending_ai_chat_job();
+        assert_eq!(editor.ai_chat_running_external_tools().len(), 1);
+        assert_eq!(
+            editor.ai_chat_live_status().as_deref(),
+            Some("Run cargo test…")
+        );
+
+        tx.send(StreamChunk::ExternalStatus("Running Bash (4s)…".into()))
+            .unwrap();
+        editor.poll_pending_ai_chat_job();
+        assert_eq!(
+            editor.ai_chat_live_status().as_deref(),
+            Some("Run cargo test (4s)…")
+        );
+
+        // Duplicate start and unmatched result must not cancel the turn silently.
+        tx.send(StreamChunk::ExternalToolStart(call)).unwrap();
+        tx.send(StreamChunk::ExternalToolResult {
+            id: "toolu_unknown".into(),
+            content: "orphan".into(),
+            error: false,
+        })
+        .unwrap();
+        editor.poll_pending_ai_chat_job();
+        assert!(editor.ai_chat_waiting());
+        assert_eq!(editor.ai_chat_running_external_tools().len(), 1);
+
+        tx.send(StreamChunk::ExternalToolResult {
+            id: "toolu_1".into(),
+            content: "all tests passed".into(),
+            error: false,
+        })
+        .unwrap();
+        tx.send(StreamChunk::Content("All tests pass.".into()))
+            .unwrap();
+        tx.send(StreamChunk::Done).unwrap();
+        editor.poll_pending_ai_chat_job();
+
+        assert!(!editor.ai_chat_waiting());
+        assert!(editor.ai_chat_live_status().is_none());
+        assert!(editor.ai_chat_running_external_tools().is_empty());
+        assert_eq!(
+            editor
+                .ai_chat_tool_event_summary("toolu_1")
+                .map(|summary| summary.label.as_str()),
+            Some("Run cargo test")
+        );
+        assert!(editor
+            .ai_chat_messages()
+            .iter()
+            .any(|msg| msg.role == ChatRole::Assistant && msg.content == "All tests pass."));
     }
 }

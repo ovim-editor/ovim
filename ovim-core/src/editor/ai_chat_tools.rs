@@ -1782,31 +1782,23 @@ impl Editor {
         format!("Target: {target}\n{body}")
     }
 
-    fn build_tool_event_summary(&self, tc: &ToolCallInfo, result: &ToolResult) -> ToolEventSummary {
-        if let ToolResult::Error(err) = result {
-            return ToolEventSummary {
-                kind: ToolSummaryKind::Error,
-                label: format!("{} {}", tc.name, compact_tool_label(err)),
-                call: tc.clone(),
-            };
-        }
-
+    pub(super) fn summarize_tool_call_parts(&self, tc: &ToolCallInfo) -> (ToolSummaryKind, String) {
         let target_path = self.active_chat_target_display_path();
-        let explicit_path = tc
-            .arguments
-            .get("path")
-            .and_then(|v| v.as_str())
+        let explicit_path = non_empty_arg(&tc.arguments, "path")
+            .or_else(|| non_empty_arg(&tc.arguments, "file_path"))
             .map(compact_tool_path);
         let mutation_target = explicit_path.clone().unwrap_or_else(|| target_path.clone());
 
         let (kind, label) = match tc.name.as_str() {
             "activate_skill" => {
-                let name = tc
-                    .arguments
-                    .get("name")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("unknown");
+                let name = non_empty_arg(&tc.arguments, "name").unwrap_or("unknown");
                 (ToolSummaryKind::Read, format!("skill {name}"))
+            }
+            "Skill" => {
+                let name = non_empty_arg(&tc.arguments, "skill")
+                    .or_else(|| non_empty_arg(&tc.arguments, "name"))
+                    .unwrap_or("skill");
+                (ToolSummaryKind::Read, format!("Skill {name}"))
             }
             "edit_range" => {
                 let start = tc
@@ -1820,18 +1812,12 @@ impl Editor {
                     .and_then(|v| v.as_u64())
                     .unwrap_or(start as u64) as usize;
                 let old_lines = end.saturating_sub(start).saturating_add(1);
-                let new_lines = tc
-                    .arguments
-                    .get("new_text")
-                    .and_then(|v| v.as_str())
-                    .map(|s| {
-                        if s.is_empty() {
-                            0
-                        } else {
-                            s.lines().count().max(1)
-                        }
-                    })
-                    .unwrap_or(0);
+                let new_lines = count_text_lines(
+                    tc.arguments
+                        .get("new_text")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(""),
+                );
                 let added = new_lines.saturating_sub(old_lines);
                 let removed = old_lines.saturating_sub(new_lines);
                 (
@@ -1839,19 +1825,65 @@ impl Editor {
                     format!("{mutation_target} +{added} -{removed}"),
                 )
             }
-            "insert_lines" => {
-                let added = tc
-                    .arguments
-                    .get("text")
-                    .and_then(|v| v.as_str())
-                    .map(|s| {
-                        if s.is_empty() {
-                            0
+            "Edit" => {
+                let path = explicit_path.unwrap_or_else(|| target_path.clone());
+                let old_str = tc.arguments.get("old_string").and_then(|v| v.as_str());
+                let new_str = tc.arguments.get("new_string").and_then(|v| v.as_str());
+                let label = match (old_str, new_str) {
+                    (Some(old_s), Some(new_s)) => {
+                        let old_lines = count_text_lines(old_s);
+                        let new_lines = count_text_lines(new_s);
+                        let added = new_lines.saturating_sub(old_lines);
+                        let removed = old_lines.saturating_sub(new_lines);
+                        if added == 0 && removed == 0 {
+                            format!("Edit {path}")
                         } else {
-                            s.lines().count().max(1)
+                            format!("Edit {path} +{added} -{removed}")
                         }
-                    })
-                    .unwrap_or(0);
+                    }
+                    _ => format!("Edit {path}"),
+                };
+                (ToolSummaryKind::Mutation, label)
+            }
+            "MultiEdit" => {
+                let path = explicit_path.unwrap_or_else(|| target_path.clone());
+                let count = tc
+                    .arguments
+                    .get("edits")
+                    .and_then(|v| v.as_array())
+                    .map(Vec::len);
+                let label = match count {
+                    Some(n) if n > 0 => format!("Edit {path} ({n} edits)"),
+                    _ => format!("Edit {path}"),
+                };
+                (ToolSummaryKind::Mutation, label)
+            }
+            "Write" => {
+                let path = explicit_path.unwrap_or_else(|| target_path.clone());
+                let written = tc
+                    .arguments
+                    .get("content")
+                    .and_then(|v| v.as_str())
+                    .map(count_text_lines);
+                let label = match written {
+                    Some(n) => format!("Write {path} (+{n})"),
+                    None => format!("Write {path}"),
+                };
+                (ToolSummaryKind::Mutation, label)
+            }
+            "NotebookEdit" => {
+                let path = non_empty_arg(&tc.arguments, "notebook_path")
+                    .map(compact_tool_path)
+                    .unwrap_or_else(|| mutation_target.clone());
+                (ToolSummaryKind::Mutation, format!("Edit {path}"))
+            }
+            "insert_lines" => {
+                let added = count_text_lines(
+                    tc.arguments
+                        .get("text")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(""),
+                );
                 (
                     ToolSummaryKind::Mutation,
                     format!("{mutation_target} +{added} -0"),
@@ -1875,36 +1907,24 @@ impl Editor {
                 )
             }
             "write_file_at_path" => {
-                let written = tc
-                    .arguments
-                    .get("content")
-                    .and_then(|v| v.as_str())
-                    .map(|s| {
-                        if s.is_empty() {
-                            0
-                        } else {
-                            s.lines().count().max(1)
-                        }
-                    })
-                    .unwrap_or(0);
+                let written = count_text_lines(
+                    tc.arguments
+                        .get("content")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(""),
+                );
                 (
                     ToolSummaryKind::Mutation,
                     format!("{mutation_target} +{written} -*"),
                 )
             }
             "create_file" => {
-                let written = tc
-                    .arguments
-                    .get("content")
-                    .and_then(|v| v.as_str())
-                    .map(|s| {
-                        if s.is_empty() {
-                            0
-                        } else {
-                            s.lines().count().max(1)
-                        }
-                    })
-                    .unwrap_or(0);
+                let written = count_text_lines(
+                    tc.arguments
+                        .get("content")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(""),
+                );
                 (
                     ToolSummaryKind::Mutation,
                     format!("{mutation_target} +{written} -0"),
@@ -1923,12 +1943,7 @@ impl Editor {
                 )
             }
             "open_file" => {
-                let path = tc
-                    .arguments
-                    .get("path")
-                    .and_then(|v| v.as_str())
-                    .map(compact_tool_path)
-                    .unwrap_or_else(|| target_path.clone());
+                let path = explicit_path.unwrap_or_else(|| target_path.clone());
                 let line = tc
                     .arguments
                     .get("line")
@@ -1949,12 +1964,9 @@ impl Editor {
                 )
             }
             "read_diff" => (ToolSummaryKind::Read, "Git diff snapshot".into()),
+            "workspace_context" => (ToolSummaryKind::Read, "Editor context".into()),
             "show_custom_diff" => {
-                let title = tc
-                    .arguments
-                    .get("title")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("Custom diff");
+                let title = non_empty_arg(&tc.arguments, "title").unwrap_or("Custom diff");
                 (
                     ToolSummaryKind::Navigation,
                     format!("diff · {}", compact_tool_label(title)),
@@ -1976,13 +1988,13 @@ impl Editor {
                     format!("{target_path}:{start}-{end}"),
                 )
             }
+            "Read" => {
+                let path = explicit_path.unwrap_or_else(|| target_path.clone());
+                let range = claude_read_range_suffix(&tc.arguments);
+                (ToolSummaryKind::Read, format!("Read {path}{range}"))
+            }
             "read_file_at_path" => {
-                let path = tc
-                    .arguments
-                    .get("path")
-                    .and_then(|v| v.as_str())
-                    .map(compact_tool_path)
-                    .unwrap_or_else(|| target_path.clone());
+                let path = explicit_path.unwrap_or_else(|| target_path.clone());
                 let range = tool_line_range_suffix(&tc.arguments);
                 (ToolSummaryKind::Read, format!("{path}{range}"))
             }
@@ -1991,13 +2003,177 @@ impl Editor {
                 (ToolSummaryKind::Read, format!("{target_path}{range}"))
             }
             "list_files" => {
-                let dir = tc
+                let dir = explicit_path.unwrap_or_else(|| ".".to_string());
+                (ToolSummaryKind::Search, format!("{dir} files"))
+            }
+            "search_project" => {
+                let query = non_empty_arg(&tc.arguments, "query").unwrap_or("");
+                (
+                    ToolSummaryKind::Search,
+                    format!("\"{}\" search", compact_tool_label(query)),
+                )
+            }
+            "Grep" => {
+                let pattern = non_empty_arg(&tc.arguments, "pattern").unwrap_or("");
+                let scope = explicit_path
+                    .or_else(|| non_empty_arg(&tc.arguments, "glob").map(str::to_string));
+                let label = match (pattern.is_empty(), scope) {
+                    (false, Some(scope)) => format!("Grep \"{pattern}\" in {scope}"),
+                    (false, None) => format!("Grep \"{pattern}\""),
+                    (true, Some(scope)) => format!("Grep in {scope}"),
+                    (true, None) => "Grep".to_string(),
+                };
+                (ToolSummaryKind::Search, label)
+            }
+            "Glob" => {
+                let pattern = non_empty_arg(&tc.arguments, "pattern").unwrap_or("*");
+                let label = match explicit_path {
+                    Some(scope) => format!("Glob {pattern} in {scope}"),
+                    None => format!("Glob {pattern}"),
+                };
+                (ToolSummaryKind::Search, label)
+            }
+            "web_search" | "WebSearch" => {
+                let query = non_empty_arg(&tc.arguments, "query").unwrap_or("web");
+                (ToolSummaryKind::Search, format!("Web: {query}"))
+            }
+            "web_fetch" | "WebFetch" => {
+                let url = non_empty_arg(&tc.arguments, "url").unwrap_or("page");
+                (ToolSummaryKind::Read, format!("Web page: {url}"))
+            }
+            "Agent" | "Task" => {
+                let desc = non_empty_arg(&tc.arguments, "description")
+                    .or_else(|| non_empty_arg(&tc.arguments, "prompt"));
+                let kind_name = non_empty_arg(&tc.arguments, "subagent_type");
+                let label = match (kind_name, desc) {
+                    (Some(sub), Some(d)) => format!("Agent ({sub}): {d}"),
+                    (None, Some(d)) => format!("Agent: {d}"),
+                    (Some(sub), None) => format!("Agent ({sub})"),
+                    (None, None) => "Agent".to_string(),
+                };
+                (ToolSummaryKind::Other, label)
+            }
+            "TodoWrite" => {
+                let count = tc
                     .arguments
-                    .get("path")
+                    .get("todos")
+                    .and_then(|v| v.as_array())
+                    .map(Vec::len);
+                let label = match count {
+                    Some(n) => format!("Update tasks ({n})"),
+                    None => "Update tasks".to_string(),
+                };
+                (ToolSummaryKind::Other, label)
+            }
+            "TaskCreate" => {
+                let label = match non_empty_arg(&tc.arguments, "subject") {
+                    Some(subject) => format!("Task: {subject}"),
+                    None => "Create task".to_string(),
+                };
+                (ToolSummaryKind::Other, label)
+            }
+            "TaskUpdate" => {
+                let id = non_empty_arg(&tc.arguments, "taskId");
+                let status = non_empty_arg(&tc.arguments, "status");
+                let label = match (id, status) {
+                    (Some(id), Some(status)) => format!("Task #{id} → {status}"),
+                    (Some(id), None) => format!("Update task #{id}"),
+                    _ => "Update task".to_string(),
+                };
+                (ToolSummaryKind::Other, label)
+            }
+            "TaskList" => (ToolSummaryKind::Read, "List tasks".to_string()),
+            "TaskGet" => (ToolSummaryKind::Read, "Inspect task".to_string()),
+            "ToolSearch" => {
+                let label = match non_empty_arg(&tc.arguments, "query") {
+                    Some(query) => format!("Load tools: {query}"),
+                    None => "Load tools".to_string(),
+                };
+                (ToolSummaryKind::Search, label)
+            }
+            "AskUserQuestion" => {
+                let first = tc
+                    .arguments
+                    .get("questions")
+                    .and_then(|v| v.as_array())
+                    .and_then(|items| items.first())
+                    .and_then(|q| q.get("question"))
                     .and_then(|v| v.as_str())
-                    .filter(|s| !s.is_empty())
-                    .map(compact_tool_path)
-                    .unwrap_or_else(|| ".".to_string());
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let label = match first {
+                    Some(question) => format!("Ask: {question}"),
+                    None => "Ask user".to_string(),
+                };
+                (ToolSummaryKind::Other, label)
+            }
+            "read_diagnostics" => (ToolSummaryKind::Diagnostics, "diagnostics".to_string()),
+            "read_project_diagnostics" => (
+                ToolSummaryKind::Diagnostics,
+                "project diagnostics".to_string(),
+            ),
+            "snapshot_file" => (
+                ToolSummaryKind::Other,
+                format!("snapshot {}", mutation_target),
+            ),
+            "restore_file" => (
+                ToolSummaryKind::Mutation,
+                format!("{} restored", mutation_target),
+            ),
+            "Bash" => {
+                let label = if let Some(desc) = non_empty_arg(&tc.arguments, "description") {
+                    desc.to_string()
+                } else if let Some(cmd) = non_empty_arg(&tc.arguments, "command") {
+                    format!("$ {cmd}")
+                } else {
+                    "Bash".to_string()
+                };
+                (ToolSummaryKind::Other, label)
+            }
+            "bash" => {
+                let detail = non_empty_arg(&tc.arguments, "description")
+                    .or_else(|| non_empty_arg(&tc.arguments, "command"))
+                    .unwrap_or("bash");
+                (
+                    ToolSummaryKind::Other,
+                    format!("bash {}", compact_tool_label(detail)),
+                )
+            }
+            "document_symbols" | "hover" | "goto_definition" => {
+                (ToolSummaryKind::Read, tc.name.clone())
+            }
+            other => {
+                let display_name = format_mcp_tool_name(other).unwrap_or_else(|| other.to_string());
+                let detail = generic_tool_detail(&tc.arguments);
+                let label = match detail {
+                    Some(detail) => format!("{display_name}: {detail}"),
+                    None => display_name,
+                };
+                (ToolSummaryKind::Other, label)
+            }
+        };
+
+        (kind, compact_tool_label(&label))
+    }
+
+    fn build_tool_event_summary(&self, tc: &ToolCallInfo, result: &ToolResult) -> ToolEventSummary {
+        let (base_kind, base_label) = self.summarize_tool_call_parts(tc);
+        if let ToolResult::Error(err) = result {
+            let label = compact_tool_label(&format!("{base_label} — {}", compact_tool_label(err)));
+            return ToolEventSummary {
+                kind: ToolSummaryKind::Error,
+                label,
+                call: tc.clone(),
+            };
+        }
+
+        let explicit_path = non_empty_arg(&tc.arguments, "path")
+            .or_else(|| non_empty_arg(&tc.arguments, "file_path"))
+            .map(compact_tool_path);
+
+        let (kind, label) = match tc.name.as_str() {
+            "list_files" => {
+                let dir = explicit_path.unwrap_or_else(|| ".".to_string());
                 let count = tool_result_success(result)
                     .and_then(|s| first_number_in_text(s.lines().next().unwrap_or("")));
                 let label = match count {
@@ -2007,12 +2183,7 @@ impl Editor {
                 (ToolSummaryKind::Search, label)
             }
             "search_project" => {
-                let query = tc
-                    .arguments
-                    .get("query")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim();
+                let query = non_empty_arg(&tc.arguments, "query").unwrap_or("");
                 let count = tool_result_success(result)
                     .and_then(|s| first_number_in_text(s.lines().next().unwrap_or("")));
                 let label = match count {
@@ -2020,22 +2191,6 @@ impl Editor {
                     None => format!("\"{}\" search", compact_tool_label(query)),
                 };
                 (ToolSummaryKind::Search, label)
-            }
-            "web_search" => {
-                let query = tc
-                    .arguments
-                    .get("query")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("web");
-                (ToolSummaryKind::Search, format!("Web: {query}"))
-            }
-            "web_fetch" => {
-                let url = tc
-                    .arguments
-                    .get("url")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("page");
-                (ToolSummaryKind::Read, format!("Web page: {url}"))
             }
             "read_diagnostics" => {
                 let success = tool_result_success(result).unwrap_or_default();
@@ -2062,29 +2217,7 @@ impl Editor {
                     .to_string();
                 (ToolSummaryKind::Diagnostics, summary)
             }
-            "snapshot_file" => (
-                ToolSummaryKind::Other,
-                format!("snapshot {}", mutation_target),
-            ),
-            "restore_file" => (
-                ToolSummaryKind::Mutation,
-                format!("{} restored", mutation_target),
-            ),
-            "bash" => {
-                let command = tc
-                    .arguments
-                    .get("command")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("bash");
-                (
-                    ToolSummaryKind::Other,
-                    format!("bash {}", compact_tool_label(command)),
-                )
-            }
-            "document_symbols" | "hover" | "goto_definition" => {
-                (ToolSummaryKind::Read, tc.name.clone())
-            }
-            _ => (ToolSummaryKind::Other, tc.name.clone()),
+            _ => (base_kind, base_label),
         };
 
         ToolEventSummary {
@@ -2092,6 +2225,55 @@ impl Editor {
             label: compact_tool_label(&label),
             call: tc.clone(),
         }
+    }
+}
+
+fn non_empty_arg<'a>(args: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    args.get(key)
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn count_text_lines(text: &str) -> usize {
+    if text.is_empty() {
+        0
+    } else {
+        text.lines().count().max(1)
+    }
+}
+
+fn format_mcp_tool_name(name: &str) -> Option<String> {
+    let rest = name.strip_prefix("mcp__")?;
+    let (server, tool) = rest.split_once("__")?;
+    if server.is_empty() || tool.is_empty() {
+        return None;
+    }
+    Some(format!("{server}: {}", tool.replace('_', " ")))
+}
+
+fn generic_tool_detail(args: &serde_json::Value) -> Option<String> {
+    if let Some(path) = non_empty_arg(args, "file_path").or_else(|| non_empty_arg(args, "path")) {
+        return Some(compact_tool_path(path));
+    }
+    for key in ["description", "command", "query", "pattern", "url", "title"] {
+        if let Some(value) = non_empty_arg(args, key) {
+            return Some(value.to_string());
+        }
+    }
+    None
+}
+
+fn claude_read_range_suffix(args: &serde_json::Value) -> String {
+    let offset = args.get("offset").and_then(|v| v.as_u64());
+    let limit = args.get("limit").and_then(|v| v.as_u64());
+    match (offset, limit) {
+        (Some(start), Some(count)) if count > 0 => {
+            format!(":{start}-{}", start.saturating_add(count).saturating_sub(1))
+        }
+        (Some(start), _) => format!(":{start}+"),
+        (None, Some(count)) if count > 0 => format!(":1-{count}"),
+        _ => String::new(),
     }
 }
 

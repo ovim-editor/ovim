@@ -2259,6 +2259,88 @@ describe("Ovim Solid workbench", () => {
         expect(activity.live).toBe(true);
     });
 
+    it("renders a live working indicator even before thinking or tools arrive", () => {
+        const items = chatTranscriptItems(
+            [
+                {
+                    id: "1:1",
+                    index: 0,
+                    selected: false,
+                    role: "user",
+                    content: "Check tests",
+                    tools: [],
+                },
+            ],
+            undefined,
+            false,
+            true,
+            "Preparing Bash…",
+            false,
+        );
+        expect(items.map((item) => item.kind)).toEqual(["message", "activity"]);
+        const live = items[1];
+        if (live.kind !== "activity") throw new Error("expected live activity");
+        expect(live.live).toBe(true);
+        expect(live.entries).toEqual([]);
+        expect(activitySummary(live.entries, live.status)).toBe(
+            "Preparing Bash…",
+        );
+
+        const view = render(() => <ChatActivityGroup item={live} />);
+        expect(screen.getByText("Preparing Bash…")).toBeTruthy();
+        expect(screen.getByLabelText("Working")).toBeTruthy();
+        expect(view.container.textContent).not.toContain("0 steps");
+    });
+
+    it("displays descriptive tool summaries and live status instead of bare tool names", async () => {
+        const items = chatTranscriptItems(
+            [
+                {
+                    id: "1:1",
+                    index: 0,
+                    selected: false,
+                    role: "assistant",
+                    content: "",
+                    tools: ["Run cargo test"],
+                },
+                {
+                    id: "1:2",
+                    index: 1,
+                    selected: false,
+                    role: "tool",
+                    content: "test result: ok",
+                    toolName: "Bash",
+                    toolSummary: "Run cargo test",
+                    tools: [],
+                },
+            ],
+            undefined,
+            false,
+            true,
+            "Edit src/main.rs (+2 -1)…",
+            false,
+        );
+        const live = items[0];
+        if (live.kind !== "activity") throw new Error("expected activity");
+        expect(activitySummary(live.entries, live.status)).toBe(
+            "Edit src/main.rs (+2 -1)…",
+        );
+        expect(activitySummary(live.entries)).toBe("Run cargo test");
+
+        const result = render(() => <ChatActivityGroup item={live} />);
+        expect(screen.getByText("Edit src/main.rs (+2 -1)…")).toBeTruthy();
+        const details =
+            result.container.querySelector<HTMLDetailsElement>("details")!;
+        details.open = true;
+        fireEvent(details, new Event("toggle"));
+        await Promise.resolve();
+        expect(
+            result.container.querySelector(".chat-activity-entry.tool > header b")
+                ?.textContent,
+        ).toBe("Run cargo test");
+        expect(result.container.textContent).not.toContain("Bash");
+    });
+
     it("retains unchanged transcript entries across streaming snapshots", async () => {
         const message: GuiAiChat["messages"][number] = {
             id: "1:1",

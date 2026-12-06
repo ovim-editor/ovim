@@ -258,16 +258,34 @@ impl Editor {
                 }
                 StreamChunk::ExternalToolStart(call) => {
                     if let Err(error) = self.observe_external_tool(call, &model_name) {
-                        self.cancel_ai_chat_generation();
-                        self.set_status_message(error.to_string());
+                        let message = error.to_string();
+                        self.flush_ai_runtime_stream_segments();
+                        self.commit_partial_streaming(&model_name);
+                        self.retire_external_tools();
+                        if let Some(conv) = self.conversation_mut() {
+                            conv.append_error(message.clone());
+                        }
+                        self.finish_code_explanation_answer(Some(&message));
+                        self.ai_runtime_fail_turn(message.clone());
+                        self.clear_streaming_state();
+                        self.set_status_message(message);
                         return true;
                     }
                     changed = true;
                 }
                 StreamChunk::ExternalToolResult { id, content, error } => {
                     if let Err(error) = self.observe_external_result(id, content, error) {
-                        self.cancel_ai_chat_generation();
-                        self.set_status_message(error.to_string());
+                        let message = error.to_string();
+                        self.flush_ai_runtime_stream_segments();
+                        self.commit_partial_streaming(&model_name);
+                        self.retire_external_tools();
+                        if let Some(conv) = self.conversation_mut() {
+                            conv.append_error(message.clone());
+                        }
+                        self.finish_code_explanation_answer(Some(&message));
+                        self.ai_runtime_fail_turn(message.clone());
+                        self.clear_streaming_state();
+                        self.set_status_message(message);
                         return true;
                     }
                     changed = true;
@@ -299,7 +317,14 @@ impl Editor {
                     }
                     changed = true;
                 }
+                StreamChunk::ExternalStatus(text) => {
+                    self.set_external_status(text);
+                    changed = true;
+                }
                 StreamChunk::Content(text) => {
+                    if !text.is_empty() {
+                        self.clear_external_status();
+                    }
                     self.append_code_explanation_answer(&text);
                     if let Some(chat) = self.ai_state.chat.as_mut() {
                         if let Some(ref mut s) = chat.streaming_content {
@@ -584,6 +609,7 @@ impl Editor {
                 StreamChunk::Error(msg) => {
                     self.flush_ai_runtime_stream_segments();
                     self.commit_partial_streaming(&model_name);
+                    self.retire_external_tools();
 
                     // Append the error.
                     if let Some(conv) = self.conversation_mut() {
@@ -604,6 +630,7 @@ impl Editor {
         // Handle channel disconnected without Done (task crashed/cancelled).
         if disconnected {
             self.flush_ai_runtime_stream_segments();
+            self.retire_external_tools();
             let thinking = self
                 .ai_state
                 .chat

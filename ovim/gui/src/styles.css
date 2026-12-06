@@ -2053,6 +2053,10 @@ button:focus-visible {
     text-transform: uppercase;
     letter-spacing: 0.08em;
 }
+.chat-activity-entry.tool > header b {
+    text-transform: none;
+    letter-spacing: 0;
+}
 .chat-activity-entry > header small {
     text-transform: none;
     letter-spacing: 0;

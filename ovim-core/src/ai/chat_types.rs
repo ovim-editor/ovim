@@ -39,6 +39,7 @@ pub enum StreamChunk {
         response: tokio::sync::oneshot::Sender<ExternalPermissionAnswer>,
     },
     ExternalSession(String),
+    ExternalStatus(String),
     ExternalPermissionCancelled,
     /// Chain-of-thought tokens (Anthropic extended thinking).
     Thinking(String),
