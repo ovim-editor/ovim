@@ -144,44 +144,14 @@ impl LspManager {
         character: u32,
         language_id: &str,
     ) -> Result<Option<lsp_types::Location>> {
-        use lsp_types::{
-            GotoDefinitionResponse, Position, TextDocumentIdentifier, TextDocumentPositionParams,
-        };
-
-        let server = self.server_for_document(uri, language_id)?;
-
-        // Check if server supports goto declaration
-        if !server.supports_goto_declaration().await {
-            return Ok(None); // Gracefully return None if not supported
-        }
-
-        let params = lsp_types::GotoDefinitionParams {
-            text_document_position_params: TextDocumentPositionParams {
-                text_document: TextDocumentIdentifier { uri: uri.clone() },
-                position: Position { line, character },
-            },
-            work_done_progress_params: Default::default(),
-            partial_result_params: Default::default(),
-        };
-
-        let result = server
-            .request("textDocument/declaration", serde_json::to_value(params)?)
-            .await?;
-
-        let response: Option<GotoDefinitionResponse> =
-            parse_lsp_response(result, "textDocument/declaration");
-
-        // Convert response to single location (take first if multiple)
-        Ok(response.and_then(|resp| match resp {
-            GotoDefinitionResponse::Scalar(location) => Some(location),
-            GotoDefinitionResponse::Array(locations) => locations.into_iter().next(),
-            GotoDefinitionResponse::Link(links) => {
-                links.into_iter().next().map(|link| lsp_types::Location {
-                    uri: link.target_uri,
-                    range: link.target_selection_range,
-                })
-            }
-        }))
+        self.goto_for_document(
+            uri,
+            line,
+            character,
+            language_id,
+            "textDocument/declaration",
+        )
+        .await
     }
 
     /// Requests go-to-implementation for a position in a document
@@ -228,10 +198,6 @@ impl LspManager {
         character: u32,
         language_id: &str,
     ) -> Result<Option<String>> {
-        use lsp_types::{
-            HoverParams, Position, TextDocumentIdentifier, TextDocumentPositionParams,
-        };
-
         lsp_info!(
             "LSP-HOVER",
             "hover() called | URI: {} | line: {}, char: {} | language: {}",
@@ -242,83 +208,7 @@ impl LspManager {
         );
 
         let server = self.server_for_document(uri, language_id)?;
-
-        lsp_info!("LSP-HOVER", "Server found for language: {}", language_id);
-
-        // Check if server supports hover
-        if !server.supports_hover().await {
-            lsp_info!(
-                "LSP-HOVER",
-                "Server does not support hover - returning None"
-            );
-            return Ok(None); // Gracefully return None if not supported
-        }
-
-        lsp_info!("LSP-HOVER", "Server supports hover, sending request");
-
-        // Cancel any pending hover requests before sending new one
-        // This prevents stale hover information from appearing when cursor moves rapidly
-        // Only the latest hover request matters - previous ones are obsolete
-        if let Err(e) = server.cancel_requests_by_method("textDocument/hover").await {
-            lsp_warn!(
-                "LSP-HOVER",
-                "Failed to cancel previous hover requests: {}",
-                e
-            );
-            // Continue anyway - cancellation failure is not critical
-        }
-
-        let params = HoverParams {
-            text_document_position_params: TextDocumentPositionParams {
-                text_document: TextDocumentIdentifier { uri: uri.clone() },
-                position: Position { line, character },
-            },
-            work_done_progress_params: Default::default(),
-        };
-
-        let result = server
-            .request("textDocument/hover", serde_json::to_value(params)?)
-            .await?;
-
-        lsp_info!("LSP-HOVER", "Received hover result: {:?}", result);
-
-        // Handle null response (valid LSP response meaning no hover info)
-        let response: Option<lsp_types::Hover> = if result.is_null() {
-            lsp_info!("LSP-HOVER", "Result is null");
-            None
-        } else {
-            // Move result instead of cloning (from_value consumes it)
-            match serde_json::from_value(result) {
-                Ok(hover) => {
-                    lsp_info!("LSP-HOVER", "Successfully parsed hover response");
-                    Some(hover)
-                }
-                Err(e) => {
-                    lsp_warn!("LSP-HOVER", "Failed to parse hover response: {}", e);
-                    None
-                }
-            }
-        };
-
-        // Extract text from hover response with optimized array handling
-        let hover_text = response.and_then(|hover| match hover.contents {
-            lsp_types::HoverContents::Scalar(content) => Some(marked_string_to_text(content)),
-            lsp_types::HoverContents::Array(mut contents) => {
-                if contents.is_empty() {
-                    None
-                } else if contents.len() == 1 {
-                    // Single item: no need to allocate a Vec and join
-                    Some(marked_string_to_text(contents.remove(0)))
-                } else {
-                    // Multiple items: allocate and join
-                    let texts: Vec<String> =
-                        contents.into_iter().map(marked_string_to_text).collect();
-                    Some(texts.join("\n\n"))
-                }
-            }
-            lsp_types::HoverContents::Markup(content) => Some(content.value),
-        });
-
+        let hover_text = Self::hover_on_server(&server, uri, line, character).await?;
         lsp_info!("LSP-HOVER", "Extracted hover text: {:?}", hover_text);
         Ok(hover_text)
     }
@@ -369,11 +259,7 @@ impl LspManager {
         item: lsp_types::CompletionItem,
     ) -> Result<lsp_types::CompletionItem> {
         for server_id in server_ids {
-            let Some(server) = self
-                .servers
-                .get(server_id.as_str())
-                .map(|entry| entry.value().clone())
-            else {
+            let Some(server) = self.server_handle(server_id) else {
                 continue;
             };
             if !server.supports_completion_resolve().await {
@@ -504,55 +390,18 @@ impl LspManager {
         language_id: &str,
         diagnostics: Vec<Diagnostic>,
     ) -> Result<Vec<lsp_types::CodeActionOrCommand>> {
-        use lsp_types::{
-            CodeActionContext, CodeActionParams, CodeActionTriggerKind, Position, Range,
-            TextDocumentIdentifier,
-        };
-
         let server = self.server_for_document(uri, language_id)?;
-
-        // Check if server supports code actions
-        if !server.supports_code_actions().await {
-            return Ok(Vec::new()); // Return empty list if not supported
-        }
-
-        // Create a range at the cursor position (zero-width range)
-        let range = Range {
-            start: Position { line, character },
-            end: Position { line, character },
-        };
-
-        let params = CodeActionParams {
-            text_document: TextDocumentIdentifier { uri: uri.clone() },
-            range,
-            context: CodeActionContext {
-                diagnostics,
-                only: None,
-                trigger_kind: Some(CodeActionTriggerKind::INVOKED),
-            },
-            work_done_progress_params: Default::default(),
-            partial_result_params: Default::default(),
-        };
-
-        let result = server
-            .request("textDocument/codeAction", serde_json::to_value(params)?)
-            .await?;
-
-        let response: Option<Vec<lsp_types::CodeActionOrCommand>> =
-            parse_lsp_response(result, "textDocument/codeAction");
-
-        Ok(response.unwrap_or_default())
+        Self::code_actions_on_server(&server, uri, line, character, diagnostics).await
     }
 
-    /// Resolves a lazily-populated code action on a specific language server.
+    /// Resolves a lazily-populated code action on the server owning `uri`.
     pub async fn resolve_code_action(
         &self,
+        uri: &Uri,
         language_id: &str,
         action: lsp_types::CodeAction,
     ) -> Result<lsp_types::CodeAction> {
-        let server = self
-            .server_handle(language_id)
-            .ok_or_else(|| anyhow::anyhow!("No server for language: {}", language_id))?;
+        let server = self.server_for_document(uri, language_id)?;
         Self::resolve_code_action_on_server(&server, action).await
     }
 
@@ -1278,13 +1127,8 @@ impl LspManager {
         let mut last_error: Option<String> = None;
 
         for server_id in server_ids {
-            let server = match self
-                .servers
-                .get(server_id.as_str())
-                .map(|e| e.value().clone())
-            {
-                Some(server) => server,
-                None => continue,
+            let Some(server) = self.server_handle(&server_id) else {
+                continue;
             };
 
             if !server.supports_execute_command().await {
@@ -1342,9 +1186,7 @@ impl LspManager {
         use lsp_types::ExecuteCommandParams;
 
         let server = self
-            .servers
-            .get(server_id)
-            .map(|entry| entry.value().clone())
+            .server_handle(server_id)
             .ok_or_else(|| anyhow::anyhow!("No server with id: {}", server_id))?;
 
         if !server.supports_execute_command().await {
@@ -1381,11 +1223,7 @@ impl LspManager {
 
         let mut all = Vec::new();
         for server_id in self.servers_for_document(language_id, file) {
-            let Some(server) = self
-                .servers
-                .get(server_id.as_str())
-                .map(|entry| entry.value().clone())
-            else {
+            let Some(server) = self.server_handle(&server_id) else {
                 continue;
             };
             if !server.supports_code_lens().await {
@@ -1396,9 +1234,21 @@ impl LspManager {
                 work_done_progress_params: Default::default(),
                 partial_result_params: Default::default(),
             };
-            let result = server
+            let result = match server
                 .request("textDocument/codeLens", serde_json::to_value(params)?)
-                .await?;
+                .await
+            {
+                Ok(result) => result,
+                Err(error) => {
+                    lsp_debug!(
+                        "LSP-CODELENS",
+                        "Server {} failed textDocument/codeLens: {}",
+                        server_id,
+                        error
+                    );
+                    continue;
+                }
+            };
             let lenses: Vec<CodeLens> =
                 parse_lsp_response::<Option<Vec<CodeLens>>>(result, "textDocument/codeLens")
                     .flatten()
@@ -1656,8 +1506,7 @@ impl LspManager {
 
         let mut futures = Vec::new();
         for sid in server_ids {
-            let server = self.servers.get(sid.as_str()).map(|e| e.value().clone());
-            if let Some(server) = server {
+            if let Some(server) = self.server_handle(sid) {
                 let sid = sid.clone();
                 let fut = per_server(server);
                 futures.push(tokio::spawn(async move {
@@ -1708,7 +1557,7 @@ impl LspManager {
         })
     }
 
-    /// Internal: hover on a single server (used by hover_multi)
+    /// Internal: hover on a single server (used by hover and hover_multi)
     async fn hover_on_server(
         server: &super::LanguageServer,
         uri: &Uri,
@@ -1721,6 +1570,16 @@ impl LspManager {
 
         if !server.supports_hover().await {
             return Ok(None);
+        }
+
+        // Cancel any pending hover requests before sending a new one so stale
+        // responses from rapid cursor movement do not win the race.
+        if let Err(e) = server.cancel_requests_by_method("textDocument/hover").await {
+            lsp_warn!(
+                "LSP-HOVER",
+                "Failed to cancel previous hover requests: {}",
+                e
+            );
         }
 
         let params = HoverParams {
@@ -1889,9 +1748,7 @@ impl LspManager {
         anyhow::ensure!(!ids.is_empty(), "No server for this {language_id} document");
         if ids.len() == 1 {
             let server = self
-                .servers
-                .get(&ids[0])
-                .map(|entry| entry.value().clone())
+                .server_handle(&ids[0])
                 .ok_or_else(|| anyhow::anyhow!("Language server is no longer running"))?;
             return Self::goto_on_server(&server, uri, line, character, method).await;
         }
@@ -1917,6 +1774,7 @@ impl LspManager {
         };
 
         let supported = match method {
+            "textDocument/declaration" => server.supports_goto_declaration().await,
             "textDocument/implementation" => server.supports_goto_implementation().await,
             "textDocument/typeDefinition" => server.supports_goto_type_definition().await,
             _ => server.supports_goto_definition().await,
@@ -1978,46 +1836,19 @@ impl LspManager {
         server_ids: &[String],
         diagnostics: Vec<Diagnostic>,
     ) -> Result<Vec<(String, lsp_types::CodeActionOrCommand)>> {
-        use std::time::Duration;
-
-        let mut futures = Vec::new();
-        for sid in server_ids {
-            let server = self
-                .servers
-                .get(sid.as_str())
-                .map(|entry| entry.value().clone());
-            if let Some(server) = server {
-                let sid = sid.clone();
+        let per_server = self
+            .fan_out_with_ids(server_ids, |server| {
                 let uri = uri.clone();
                 let diags = diagnostics.clone();
-                futures.push(tokio::spawn(async move {
-                    let request =
-                        Self::code_actions_on_server(&server, &uri, line, character, diags);
-                    match tokio::time::timeout(Duration::from_secs(3), request).await {
-                        Ok(Ok(actions)) => Some(
-                            actions
-                                .into_iter()
-                                .map(|action| (sid.clone(), action))
-                                .collect::<Vec<_>>(),
-                        ),
-                        Ok(Err(e)) => {
-                            lsp_debug!("LSP-MULTI", "Server {} failed: {}", sid, e);
-                            None
-                        }
-                        Err(_) => {
-                            lsp_debug!("LSP-MULTI", "Server {} timed out", sid);
-                            None
-                        }
-                    }
-                }));
-            }
-        }
+                async move {
+                    Self::code_actions_on_server(&server, &uri, line, character, diags).await
+                }
+            })
+            .await;
 
         let mut results = Vec::new();
-        for task in futures {
-            if let Ok(Some(mut actions)) = task.await {
-                results.append(&mut actions);
-            }
+        for (sid, actions) in per_server {
+            results.extend(actions.into_iter().map(|action| (sid.clone(), action)));
         }
         Ok(results)
     }
@@ -2126,7 +1957,7 @@ while True:
     if 'id' not in request: continue
     method = request['method']
     if method == 'initialize':
-        result = {'capabilities': {'definitionProvider': True, 'implementationProvider': True, 'typeDefinitionProvider': True}}
+        result = {'capabilities': {'definitionProvider': True, 'declarationProvider': True, 'implementationProvider': True, 'typeDefinitionProvider': True}}
     elif method == 'shutdown': result = None
     else:
         assert request['params']['position'] == {'line': 2, 'character': 7}
@@ -2156,6 +1987,7 @@ while True:
         let uri = "file:///workspace/nested/source.rs".parse().unwrap();
         for method in [
             "textDocument/definition",
+            "textDocument/declaration",
             "textDocument/implementation",
             "textDocument/typeDefinition",
         ] {
@@ -2167,6 +1999,12 @@ while True:
             assert_eq!(result.range.start, lsp_types::Position::new(3, 4));
             assert_eq!(result.uri.as_str(), "file:///workspace/nested/target.rs");
         }
+        let decl = manager
+            .goto_declaration(&uri, 2, 7, "rust")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(decl.range.start, lsp_types::Position::new(3, 4));
         assert!(manager
             .goto_definition(
                 &"file:///elsewhere/source.rs".parse().unwrap(),
@@ -2177,5 +2015,107 @@ while True:
             .await
             .is_err());
         server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn code_lenses_continues_when_one_companion_server_errors() {
+        let failing_script = r#"
+import json, sys
+while True:
+    headers = {}
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line: sys.exit(0)
+        if line == b'\r\n': break
+        key, value = line.decode().split(':', 1)
+        headers[key.lower()] = value.strip()
+    request = json.loads(sys.stdin.buffer.read(int(headers['content-length'])))
+    if 'id' not in request: continue
+    method = request['method']
+    if method == 'initialize':
+        msg = {'jsonrpc': '2.0', 'id': request['id'], 'result': {'capabilities': {'codeLensProvider': {'resolveProvider': False}}}}
+    elif method == 'shutdown':
+        msg = {'jsonrpc': '2.0', 'id': request['id'], 'result': None}
+    else:
+        msg = {'jsonrpc': '2.0', 'id': request['id'], 'error': {'code': -32603, 'message': 'boom'}}
+    body = json.dumps(msg).encode()
+    sys.stdout.buffer.write(('Content-Length: %d\r\n\r\n' % len(body)).encode() + body)
+    sys.stdout.buffer.flush()
+"#;
+        let healthy_script = r#"
+import json, sys
+while True:
+    headers = {}
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line: sys.exit(0)
+        if line == b'\r\n': break
+        key, value = line.decode().split(':', 1)
+        headers[key.lower()] = value.strip()
+    request = json.loads(sys.stdin.buffer.read(int(headers['content-length'])))
+    if 'id' not in request: continue
+    method = request['method']
+    if method == 'initialize':
+        result = {'capabilities': {'codeLensProvider': {'resolveProvider': False}}}
+    elif method == 'shutdown':
+        result = None
+    else:
+        result = [{'range': {'start': {'line': 0, 'character': 0}, 'end': {'line': 0, 'character': 5}}, 'command': {'title': 'Run test', 'command': 'test.run'}}]
+    body = json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'result': result}).encode()
+    sys.stdout.buffer.write(('Content-Length: %d\r\n\r\n' % len(body)).encode() + body)
+    sys.stdout.buffer.flush()
+"#;
+
+        let mut failing = super::super::LanguageServer::spawn(
+            "rust",
+            "python3",
+            vec!["-u".into(), "-c".into(), failing_script.into()],
+        )
+        .await
+        .unwrap();
+        failing
+            .initialize("file:///workspace".parse().unwrap())
+            .await
+            .unwrap();
+
+        let mut healthy = super::super::LanguageServer::spawn(
+            "rust",
+            "python3",
+            vec!["-u".into(), "-c".into(), healthy_script.into()],
+        )
+        .await
+        .unwrap();
+        healthy
+            .initialize("file:///workspace".parse().unwrap())
+            .await
+            .unwrap();
+
+        let manager = LspManager::new();
+        manager.servers.insert("failing".into(), failing.clone());
+        manager.servers.insert("healthy".into(), healthy.clone());
+        manager
+            .language_server_index
+            .insert("rust".into(), vec!["failing".into(), "healthy".into()]);
+        manager
+            .server_roots
+            .insert("failing".into(), "/workspace".into());
+        manager
+            .server_roots
+            .insert("healthy".into(), "/workspace".into());
+
+        let uri = "file:///workspace/src/lib.rs".parse().unwrap();
+        let lenses = manager
+            .code_lenses(&uri, std::path::Path::new("/workspace/src/lib.rs"), "rust")
+            .await
+            .unwrap();
+        assert_eq!(lenses.len(), 1);
+        assert_eq!(lenses[0].0, "healthy");
+        assert_eq!(
+            lenses[0].1.command.as_ref().unwrap().title,
+            "Run test"
+        );
+
+        failing.shutdown().await.unwrap();
+        healthy.shutdown().await.unwrap();
     }
 }
