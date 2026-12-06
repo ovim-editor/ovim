@@ -6,7 +6,7 @@ use crate::command_result::{err, ok, ok_silent, CommandResult};
 use crate::dap::PendingDebugAction;
 use crate::editor::{BreakpointExtra, Editor};
 
-const DEBUG_USAGE: &str = "Usage: :debug [start [cmd]|run|last|config|stop|continue|next|stepin|stepout|breakpoint|panels|console]";
+const DEBUG_USAGE: &str = "Usage: :debug [start [cmd]|run|last|config|stop|continue|next|stepin|stepout|breakpoint|panels|console|reload]";
 
 fn step(editor: &mut Editor, action: PendingDebugAction, message: &'static str) -> CommandResult {
     editor.dap_manager_mut().queue(action);
@@ -43,6 +43,7 @@ pub(super) fn debug(editor: &mut Editor, ex: &Ex) -> CommandResult {
         "next" | "n" | "step" => step(editor, PendingDebugAction::StepOver, "Step over"),
         "stepin" | "si" => step(editor, PendingDebugAction::StepIn, "Step in"),
         "stepout" | "so" => step(editor, PendingDebugAction::StepOut, "Step out"),
+        "reload" | "hcr" => reload(editor, ex),
         "stop" if editor.launch_stop() => ok("Stopping"),
         "stop" => ok_silent(),
         "" => ok(DEBUG_USAGE),
@@ -204,4 +205,94 @@ pub(super) fn condition(editor: &mut Editor, ex: &Ex) -> CommandResult {
     // A live session hears about it right away.
     editor.dap_manager_mut().request_breakpoint_sync();
     ok("Conditional breakpoint set")
+}
+
+/// `:DebugSetVar {name} {value}`: mutate a variable in the stopped frame using
+/// standard DAP `setVariable` (gated on `supportsSetVariable`).
+pub(super) fn set_var(editor: &mut Editor, ex: &Ex) -> CommandResult {
+    let trimmed = ex.args.trim();
+    let Some((name, value)) = trimmed.split_once(char::is_whitespace) else {
+        return err("Usage: :DebugSetVar <name> <value>");
+    };
+    let value = value.trim();
+    if name.is_empty() || value.is_empty() {
+        return err("Usage: :DebugSetVar <name> <value>");
+    }
+    if !editor.is_debug_stopped() {
+        return err("Not stopped at a breakpoint");
+    }
+    if editor.dap_manager().supports_set_variable() != Some(true) {
+        return err("Active debug adapter does not support setVariable");
+    }
+    let Some(variables_reference) = editor
+        .debug_state()
+        .variables
+        .iter()
+        .find_map(|(&var_ref, vars)| vars.iter().any(|v| v.name == name).then_some(var_ref))
+    else {
+        return err(format!("Variable '{name}' not found in current frame"));
+    };
+    editor
+        .dap_manager_mut()
+        .queue(PendingDebugAction::SetVariable {
+            variables_reference,
+            name: name.to_string(),
+            value: value.to_string(),
+        });
+    ok(format!("Setting {name} = {value}..."))
+}
+
+/// `:DebugReload`: reload modified classes into the live debuggee (Hot Code
+/// Replace via `redefineClasses`, gated on `supportsRedefineClasses`).
+pub(super) fn reload(editor: &mut Editor, _ex: &Ex) -> CommandResult {
+    if !editor.dap_manager().is_active() {
+        return err("No active debug session");
+    }
+    if editor.dap_manager().supports_redefine_classes() != Some(true) {
+        return err("Active debug adapter does not support Hot Code Replace");
+    }
+    editor
+        .dap_manager_mut()
+        .queue(PendingDebugAction::RedefineClasses);
+    ok("Reloading modified classes...")
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::command_result::CommandResult;
+    use crate::commands::execute_command;
+    use crate::editor::Editor;
+
+    fn expect_error(res: CommandResult, expected_substr: &str) {
+        match res {
+            CommandResult::Error(err) => assert!(
+                err.error.contains(expected_substr),
+                "expected error containing {expected_substr:?}, got {:?}",
+                err.error
+            ),
+            other => panic!("expected CommandResult::Error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn debug_set_var_and_reload_validate_arguments_and_session_state() {
+        let mut editor = Editor::with_content("int x = 1;\n");
+
+        expect_error(
+            execute_command(&mut editor, "DebugSetVar"),
+            "Usage: :DebugSetVar",
+        );
+        expect_error(
+            execute_command(&mut editor, "DebugSetVar x 42"),
+            "Not stopped",
+        );
+        expect_error(
+            execute_command(&mut editor, "DebugReload"),
+            "No active debug session",
+        );
+        expect_error(
+            execute_command(&mut editor, "debug hcr"),
+            "No active debug session",
+        );
+    }
 }

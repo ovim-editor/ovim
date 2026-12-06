@@ -99,6 +99,7 @@ bitflags::bitflags! {
         const NO_CHANGE_SYNC     = 1 << 26;
         const NO_SAVE            = 1 << 27;
         const SAVE_WITH_TEXT     = 1 << 28;
+        const WILL_SAVE_WAIT_UNTIL = 1 << 29;
     }
 }
 
@@ -343,6 +344,9 @@ fn capability_flags(caps: &ServerCapabilities) -> LspCapFlags {
                 .is_none_or(|kind| kind == TextDocumentSyncKind::NONE)
             {
                 flags |= F::NO_CHANGE_SYNC;
+            }
+            if options.will_save_wait_until == Some(true) {
+                flags |= F::WILL_SAVE_WAIT_UNTIL;
             }
             match &options.save {
                 None | Some(TextDocumentSyncSaveOptions::Supported(false)) => flags |= F::NO_SAVE,
@@ -1186,6 +1190,12 @@ impl LanguageServer {
 
             // Text document capabilities - advertise support for common LSP features
             text_document: Some(lsp_types::TextDocumentClientCapabilities {
+                synchronization: Some(lsp_types::TextDocumentSyncClientCapabilities {
+                    dynamic_registration: Some(false),
+                    will_save: Some(false),
+                    will_save_wait_until: Some(true),
+                    did_save: Some(true),
+                }),
                 completion: Some(completion_client_capabilities()),
                 hover: Some(hover_client_capabilities()),
                 signature_help: Some(Default::default()),
@@ -2207,6 +2217,11 @@ impl LanguageServer {
         self.inner.has_cap(LspCapFlags::SEMANTIC_TOKENS)
     }
 
+    /// Checks if the server supports `textDocument/willSaveWaitUntil` (lock-free).
+    pub fn supports_will_save_wait_until(&self) -> bool {
+        self.inner.has_cap(LspCapFlags::WILL_SAVE_WAIT_UNTIL)
+    }
+
     /// Gets the current server state (alias for introspection)
     pub async fn get_state(&self) -> ServerState {
         self.state().await
@@ -2635,6 +2650,15 @@ mod tests {
         assert_eq!(wanting.intersection(optouts), LspCapFlags::SAVE_WITH_TEXT);
         let plain_save = announced(json!({"openClose": true, "change": 1, "save": true}));
         assert!(plain_save.intersection(optouts).is_empty());
+        assert!(!plain_save.contains(LspCapFlags::WILL_SAVE_WAIT_UNTIL));
+
+        let will_save = announced(json!({
+            "openClose": true,
+            "change": 2,
+            "willSaveWaitUntil": true,
+            "save": true
+        }));
+        assert!(will_save.contains(LspCapFlags::WILL_SAVE_WAIT_UNTIL));
     }
 
     /// A server that prints bytes that are not UTF-8 must keep a reader on

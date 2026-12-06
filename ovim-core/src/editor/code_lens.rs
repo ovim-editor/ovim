@@ -27,6 +27,12 @@ const RETRY_DELAY: Duration = Duration::from_secs(2);
 
 /// The command Hyperion attaches to its main-method lens.
 pub const RUN_LENS_COMMAND: &str = "hyperion.run";
+/// The command Hyperion attaches to its test class/method lenses.
+pub const TEST_LENS_COMMAND: &str = "hyperion.runTest";
+
+fn has_debug_action(command: &str) -> bool {
+    command == RUN_LENS_COMMAND || command == TEST_LENS_COMMAND
+}
 
 /// One resolved lens from a server.
 #[derive(Debug, Clone, PartialEq)]
@@ -51,6 +57,15 @@ struct Inflight {
     version: usize,
 }
 
+struct InflightCommand {
+    _task: JoinHandle<()>,
+    rx: oneshot::Receiver<anyhow::Result<Option<Value>>>,
+    title: String,
+    command: String,
+    file_path: Option<String>,
+    started: Instant,
+}
+
 #[derive(Default)]
 pub(crate) struct CodeLensState {
     /// File the current lenses belong to.
@@ -65,6 +80,7 @@ pub(crate) struct CodeLensState {
     /// (file, version, first seen) waiting out the debounce.
     settling: Option<(String, usize, Instant)>,
     inflight: Option<Inflight>,
+    inflight_command: Option<InflightCommand>,
     force: bool,
 }
 
@@ -203,20 +219,38 @@ impl Editor {
         });
     }
 
-    /// Applies a finished code lens response. Returns true when the display changed.
+    /// Applies finished code lens responses and in-flight code lens command
+    /// results. Returns true when the display changed.
     pub fn poll_code_lens(&mut self) -> bool {
+        let mut changed = false;
+        if let Some(mut cmd) = self.launch.code_lens.inflight_command.take() {
+            match cmd.rx.try_recv() {
+                Ok(result) => {
+                    self.handle_code_lens_command_result(cmd, result);
+                    changed = true;
+                }
+                Err(oneshot::error::TryRecvError::Empty) => {
+                    self.launch.code_lens.inflight_command = Some(cmd);
+                }
+                Err(oneshot::error::TryRecvError::Closed) => {
+                    self.set_status_message(format!("Code lens '{}' cancelled", cmd.title));
+                    changed = true;
+                }
+            }
+        }
+
         let Some(mut inflight) = self.launch.code_lens.inflight.take() else {
-            return false;
+            return changed;
         };
         let response = match inflight.rx.try_recv() {
             Ok(response) => response,
             Err(oneshot::error::TryRecvError::Empty) => {
                 self.launch.code_lens.inflight = Some(inflight);
-                return false;
+                return changed;
             }
             Err(oneshot::error::TryRecvError::Closed) => {
                 self.defer_code_lens_retry(&inflight);
-                return false;
+                return changed;
             }
         };
         let current = self.buffer().file_path().map(str::to_string);
@@ -225,14 +259,14 @@ impl Editor {
         {
             // Computed for text that is gone; ask again for the current text.
             self.launch.code_lens.requested = None;
-            return false;
+            return changed;
         }
         let lenses = match response {
             Ok(lenses) => lenses,
             Err(e) => {
                 crate::lsp_debug!("LSP-CODELENS", "codeLens request failed: {e}");
                 self.defer_code_lens_retry(&inflight);
-                return false;
+                return changed;
             }
         };
         let entries: Vec<LensEntry> = lenses
@@ -252,7 +286,7 @@ impl Editor {
         if entries == self.launch.code_lens.lenses
             && self.launch.code_lens.version == Some(inflight.version)
         {
-            return false;
+            return changed;
         }
         let rope = self.buffer().rope().clone();
         let decorations = lens_decorations(&entries, &rope, inflight.version as u64);
@@ -263,6 +297,36 @@ impl Editor {
         self.launch.code_lens.lenses = entries;
         self.mark_dirty();
         true
+    }
+
+    fn handle_code_lens_command_result(
+        &mut self,
+        cmd: InflightCommand,
+        result: anyhow::Result<Option<Value>>,
+    ) {
+        let elapsed = cmd.started.elapsed();
+        match result {
+            Ok(Some(value)) if !value.is_null() => {
+                let cwd = self.picker_dirs().0;
+                let source_file = cmd.file_path.as_deref().map(std::path::Path::new);
+                let label = if cmd.title.trim().is_empty() {
+                    cmd.command.clone()
+                } else {
+                    cmd.title.clone()
+                };
+                if self.record_structured_test_run("lens", label, cwd, source_file, elapsed, &value)
+                {
+                    return;
+                }
+                if let Some(msg) = value.as_str().filter(|s| !s.is_empty()) {
+                    self.set_status_message(msg.to_string());
+                }
+            }
+            Ok(_) => {}
+            Err(e) => {
+                self.set_status_message(format!("Code lens '{}' failed: {e}", cmd.title));
+            }
+        }
     }
 
     fn defer_code_lens_retry(&mut self, inflight: &Inflight) {
@@ -293,7 +357,7 @@ impl Editor {
             .collect();
         let Some(lens) = lenses
             .iter()
-            .find(|l| l.command == RUN_LENS_COMMAND)
+            .find(|l| has_debug_action(&l.command))
             .or_else(|| lenses.first())
             .cloned()
         else {
@@ -325,7 +389,7 @@ impl Editor {
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("Code lens is no longer available"))?;
         anyhow::ensure!(
-            mode == LaunchMode::Run || lens.command == RUN_LENS_COMMAND,
+            mode == LaunchMode::Run || has_debug_action(&lens.command),
             "This code lens has no Debug action"
         );
         self.execute_code_lens(lens, mode);
@@ -342,9 +406,11 @@ impl Editor {
     }
 
     fn execute_code_lens(&mut self, lens: LensEntry, mode: LaunchMode) {
-        if lens.command == RUN_LENS_COMMAND {
-            // Not Hyperion's bytecode VM: resolve the target at the lens and
-            // run it on a real JVM through the launch flow.
+        if lens.command == RUN_LENS_COMMAND
+            || (lens.command == TEST_LENS_COMMAND && mode == LaunchMode::Debug)
+        {
+            // Resolve the target at the lens and run/debug it on a real JVM
+            // through the launch flow.
             self.launch_at_position(mode, lens.line, lens.character);
             return;
         }
@@ -360,11 +426,23 @@ impl Editor {
         if tokio::runtime::Handle::try_current().is_err() {
             return;
         }
+        let file_path = self.buffer().file_path().map(str::to_string);
         self.set_status_message(format!("Running lens: {title}"));
-        tokio::spawn(async move {
-            let _ = manager
-                .execute_command_on_server_id(command, Some(arguments), &server_id)
+        let (tx, rx) = oneshot::channel();
+        let command_for_task = command.clone();
+        let task = tokio::spawn(async move {
+            let result = manager
+                .execute_command_on_server_id(command_for_task, Some(arguments), &server_id)
                 .await;
+            let _ = tx.send(result);
+        });
+        self.launch.code_lens.inflight_command = Some(InflightCommand {
+            _task: task,
+            rx,
+            title,
+            command,
+            file_path,
+            started: Instant::now(),
         });
     }
 }
@@ -389,7 +467,7 @@ fn lens_actions(entries: &[LensEntry], line: usize) -> Vec<CodeLensAction> {
             title: lens.title.replace(['\t', '\n', '\r'], " "),
             mode: LaunchMode::Run,
         });
-        if lens.command == RUN_LENS_COMMAND {
+        if has_debug_action(&lens.command) {
             actions.push(CodeLensAction {
                 index,
                 title: "▶ Debug".into(),
@@ -535,5 +613,83 @@ mod tests {
             .launch
             .code_lens
             .should_request(&path, version, Instant::now()));
+    }
+
+    #[test]
+    fn a_test_lens_also_offers_debug_action() {
+        let rope = ropey::Rope::from_str("class FooTest {\n  @Test void adds() {}\n}\n");
+        let entries = [entry(1, "▶ Run Test", TEST_LENS_COMMAND)];
+        let actions = lens_actions(&entries, 1);
+        assert_eq!(actions.len(), 2);
+        assert_eq!(actions[0].title, "▶ Run Test");
+        assert_eq!(actions[0].mode, LaunchMode::Run);
+        assert_eq!(actions[1].title, "▶ Debug");
+        assert_eq!(actions[1].mode, LaunchMode::Debug);
+        let decorations = lens_decorations(&entries, &rope, 1);
+        assert_eq!(decorations[0].text, "  ▶ Run Test │ ▶ Debug");
+    }
+
+    #[tokio::test]
+    async fn poll_code_lens_routes_structured_test_envelope_to_test_panel() {
+        let mut editor = Editor::with_content("class CalcTest {}\n");
+        editor.set_file_path("/workspace/src/CalcTest.java".to_string());
+        let (tx, rx) = oneshot::channel();
+        let task = tokio::spawn(async {});
+        editor.launch.code_lens.inflight_command = Some(InflightCommand {
+            _task: task,
+            rx,
+            title: "▶ Run Test".to_string(),
+            command: TEST_LENS_COMMAND.to_string(),
+            file_path: Some("/workspace/src/CalcTest.java".to_string()),
+            started: Instant::now(),
+        });
+        tx.send(Ok(Some(serde_json::json!({
+            "className": "CalcTest",
+            "total": 2,
+            "passed": 1,
+            "failed": 1,
+            "skipped": 0,
+            "summary": "1 passed, 1 failed",
+            "tests": [
+                {
+                    "className": "CalcTest",
+                    "methodName": "adds",
+                    "displayName": "adds",
+                    "status": "passed",
+                    "passed": true,
+                    "skipped": false,
+                    "durationMs": 2
+                },
+                {
+                    "className": "CalcTest",
+                    "methodName": "subtracts",
+                    "displayName": "subtracts",
+                    "status": "failed",
+                    "passed": false,
+                    "skipped": false,
+                    "durationMs": 5,
+                    "failureClass": "AssertionError",
+                    "failureMessage": "expected 1 but got 2",
+                    "stackTrace": ["at CalcTest.subtracts(CalcTest.java:14)"]
+                }
+            ]
+        }))))
+        .unwrap();
+
+        assert!(editor.poll_code_lens());
+        assert!(editor.is_test_panel_open());
+        let run = editor.test_panel().latest().expect("recorded test run");
+        assert_eq!(run.status, crate::editor::test_panel::TestRunStatus::Failed);
+        assert_eq!(run.summary.as_deref(), Some("1 passed, 1 failed"));
+        assert_eq!(run.failures.len(), 1);
+        assert_eq!(
+            run.failures[0].location,
+            Some(crate::editor::test_panel::TestSourceLocation {
+                path: std::path::PathBuf::from("/workspace/src/CalcTest.java"),
+                line: 14,
+                column: None,
+            })
+        );
+        assert_eq!(editor.quickfix_list().len(), 1);
     }
 }

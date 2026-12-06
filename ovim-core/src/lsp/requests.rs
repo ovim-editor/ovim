@@ -1209,6 +1209,63 @@ impl LspManager {
         Ok(Some(result))
     }
 
+    /// Returns whether any active server for `(language_id, file)` advertises
+    /// `textDocument/willSaveWaitUntil` support (lock-free).
+    pub fn has_will_save_wait_until(&self, language_id: &str, file: &std::path::Path) -> bool {
+        self.servers_for_document(language_id, file)
+            .into_iter()
+            .any(|server_id| {
+                self.servers
+                    .get(server_id.as_str())
+                    .is_some_and(|entry| entry.value().supports_will_save_wait_until())
+            })
+    }
+
+    /// Sends `textDocument/willSaveWaitUntil` to capable servers for a document
+    /// and returns the first non-empty set of `TextEdit`s produced before save.
+    pub async fn will_save_wait_until(
+        &self,
+        uri: &Uri,
+        file: &std::path::Path,
+        language_id: &str,
+        reason: lsp_types::TextDocumentSaveReason,
+    ) -> Result<Vec<lsp_types::TextEdit>> {
+        use lsp_types::{TextDocumentIdentifier, TextEdit, WillSaveTextDocumentParams};
+
+        for server_id in self.servers_for_document(language_id, file) {
+            let Some(server) = self
+                .servers
+                .get(server_id.as_str())
+                .map(|entry| entry.value().clone())
+            else {
+                continue;
+            };
+            if !server.supports_will_save_wait_until() {
+                continue;
+            }
+            let params = WillSaveTextDocumentParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                reason,
+            };
+            let result = server
+                .request(
+                    "textDocument/willSaveWaitUntil",
+                    serde_json::to_value(params)?,
+                )
+                .await?;
+            let edits: Vec<TextEdit> = parse_lsp_response::<Option<Vec<TextEdit>>>(
+                result,
+                "textDocument/willSaveWaitUntil",
+            )
+            .flatten()
+            .unwrap_or_default();
+            if !edits.is_empty() {
+                return Ok(edits);
+            }
+        }
+        Ok(Vec::new())
+    }
+
     /// Requests code lenses for a document from every capable server that
     /// owns it. Lenses the server left unresolved (no `command`) are resolved
     /// with `codeLens/resolve` (best effort, capped). Each lens is paired with

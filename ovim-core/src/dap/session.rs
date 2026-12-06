@@ -120,6 +120,15 @@ pub enum DapCommand {
         expression: String,
         frame_id: Option<u64>,
     },
+    /// Mutate a variable via standard DAP `setVariable`.
+    SetVariable {
+        epoch: u64,
+        variables_reference: u64,
+        name: String,
+        value: String,
+    },
+    /// Reload modified classes via capability-gated `redefineClasses`.
+    RedefineClasses,
 }
 
 /// The answer to a [`DapCommand`], or part of it: loading a stop reports each
@@ -178,6 +187,15 @@ pub enum DapResult {
     Hover {
         expression: String,
         result: Result<String, String>,
+    },
+    VariableSet {
+        epoch: u64,
+        variables_reference: u64,
+        name: String,
+        result: Result<DapSetVariableResult, String>,
+    },
+    ClassesRedefined {
+        result: Result<DapRedefineClassesResult, String>,
     },
 }
 
@@ -494,6 +512,28 @@ async fn run_command(client: &DebugAdapterClient, command: DapCommand, out: &Rep
         } => {
             let result = hover_text(client, &expression, frame_id).await;
             out.result(DapResult::Hover { expression, result }).await;
+        }
+        DapCommand::SetVariable {
+            epoch,
+            variables_reference,
+            name,
+            value,
+        } => {
+            let result = client
+                .set_variable(variables_reference, &name, &value)
+                .await
+                .map_err(|e| e.to_string());
+            out.result(DapResult::VariableSet {
+                epoch,
+                variables_reference,
+                name,
+                result,
+            })
+            .await;
+        }
+        DapCommand::RedefineClasses => {
+            let result = client.redefine_classes().await.map_err(|e| e.to_string());
+            out.result(DapResult::ClassesRedefined { result }).await;
         }
     }
 }

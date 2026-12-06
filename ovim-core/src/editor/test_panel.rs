@@ -220,6 +220,293 @@ impl Editor {
         };
         self.set_status_message(status);
     }
+
+    /// Records a completed test run returned as a structured JSON envelope
+    /// (for example from an LSP `workspace/executeCommand` code lens such as
+    /// `hyperion.runTest`). Returns `true` when `envelope` matched the
+    /// structured test-result schema and was displayed in the test panel.
+    pub(crate) fn record_structured_test_run(
+        &mut self,
+        scope_label: &'static str,
+        command: String,
+        cwd: PathBuf,
+        source_file: Option<&Path>,
+        duration: Duration,
+        envelope: &serde_json::Value,
+    ) -> bool {
+        let Some(parsed) = parse_structured_test_envelope(envelope, &cwd, source_file) else {
+            return false;
+        };
+
+        self.build
+            .test_panel
+            .start_run(scope_label, command.clone(), cwd);
+        let Some(run) = self.build.test_panel.runs.last_mut() else {
+            return false;
+        };
+        for line in parsed.lines {
+            run.push_line(line);
+        }
+        run.status = if parsed.success {
+            TestRunStatus::Passed
+        } else {
+            TestRunStatus::Failed
+        };
+        run.duration = Some(duration);
+        run.summary = parsed.summary.clone();
+        run.failures = parsed.failures;
+        let output = run.lines.join("\n");
+        let entries = run
+            .failures
+            .iter()
+            .filter_map(failure_quickfix_entry)
+            .collect::<Vec<_>>();
+        self.build.last_make_output = Some(output);
+        if !entries.is_empty() {
+            self.set_quickfix_list(entries, format!("test {}", command));
+        }
+
+        let elapsed = format_duration(duration);
+        let status = match (parsed.success, parsed.summary) {
+            (true, Some(s)) => format!("✓ Tests passed in {} ({})", elapsed, s),
+            (true, None) => format!("✓ Tests passed in {}", elapsed),
+            (false, Some(s)) => format!("✗ Tests failed in {} ({})", elapsed, s),
+            (false, None) => format!("✗ Tests failed in {}", elapsed),
+        };
+        self.set_status_message(status);
+        self.mark_dirty();
+        true
+    }
+}
+
+struct StructuredTestResult {
+    success: bool,
+    summary: Option<String>,
+    lines: Vec<String>,
+    failures: Vec<TestFailure>,
+}
+
+fn parse_structured_test_envelope(
+    envelope: &serde_json::Value,
+    cwd: &Path,
+    source_file: Option<&Path>,
+) -> Option<StructuredTestResult> {
+    let obj = envelope.as_object()?;
+    let tests = obj.get("tests").and_then(|v| v.as_array());
+    let total = obj.get("total").and_then(|v| v.as_u64());
+    let passed = obj.get("passed").and_then(|v| v.as_u64());
+    let failed = obj.get("failed").and_then(|v| v.as_u64());
+    let skipped = obj.get("skipped").and_then(|v| v.as_u64()).unwrap_or(0);
+    if tests.is_none() && (total.is_none() || passed.is_none() || failed.is_none()) {
+        return None;
+    }
+
+    let timed_out = obj
+        .get("timedOut")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let summary_text = obj.get("summary").and_then(|v| v.as_str());
+    let class_name = obj.get("className").and_then(|v| v.as_str()).unwrap_or("");
+
+    let mut lines = Vec::new();
+    let mut failures = Vec::new();
+    let mut counted_passed = 0u64;
+    let mut counted_failed = 0u64;
+    let mut counted_skipped = 0u64;
+
+    if let Some(items) = tests {
+        for item in items {
+            let Some(item_obj) = item.as_object() else {
+                continue;
+            };
+            let method = item_obj
+                .get("displayName")
+                .or_else(|| item_obj.get("methodName"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("test");
+            let item_class = item_obj
+                .get("className")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(class_name);
+            let status = item_obj
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or_else(|| {
+                    if item_obj
+                        .get("passed")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                    {
+                        "passed"
+                    } else if item_obj
+                        .get("skipped")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                    {
+                        "skipped"
+                    } else {
+                        "failed"
+                    }
+                });
+            let duration_ms = item_obj.get("durationMs").and_then(|v| v.as_u64());
+            let dur_suffix = duration_ms
+                .map(|ms| format!(" ({ms}ms)"))
+                .unwrap_or_default();
+            match status {
+                "passed" => {
+                    counted_passed += 1;
+                    lines.push(format!("✓ {method}{dur_suffix}"));
+                }
+                "skipped" => {
+                    counted_skipped += 1;
+                    lines.push(format!("- {method} (skipped)"));
+                }
+                _ => {
+                    counted_failed += 1;
+                    lines.push(format!("✗ {method}{dur_suffix}"));
+                    let failure_class = item_obj
+                        .get("failureClass")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty());
+                    let failure_message = item_obj
+                        .get("failureMessage")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty());
+                    let combined_message = match (failure_class, failure_message) {
+                        (Some(cls), Some(msg)) => format!("{cls}: {msg}"),
+                        (Some(cls), None) => cls.to_string(),
+                        (None, Some(msg)) => msg.to_string(),
+                        (None, None) => "Test failed".to_string(),
+                    };
+                    lines.push(format!("  {combined_message}"));
+
+                    let mut frames = Vec::new();
+                    if let Some(stack) = item_obj.get("stackTrace").and_then(|v| v.as_array()) {
+                        for frame_val in stack {
+                            if let Some(frame_str) = frame_val.as_str() {
+                                lines.push(format!("    {frame_str}"));
+                                if let Some(loc) =
+                                    parse_jvm_stack_frame(frame_str, cwd, source_file)
+                                {
+                                    frames.push(loc);
+                                }
+                            }
+                        }
+                    }
+                    let location = frames.first().cloned().or_else(|| {
+                        source_file.map(|p| TestSourceLocation {
+                            path: resolve_test_path(cwd, p),
+                            line: 1,
+                            column: None,
+                        })
+                    });
+                    let test_name = if item_class.is_empty() {
+                        method.to_string()
+                    } else {
+                        format!("{item_class}.{method}")
+                    };
+                    failures.push(TestFailure {
+                        test_name: Some(test_name),
+                        message: combined_message,
+                        location,
+                        frames,
+                    });
+                }
+            }
+            for stream_key in ["stdout", "stderr"] {
+                if let Some(text) = item_obj
+                    .get(stream_key)
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    for line in text.lines() {
+                        lines.push(format!("  {line}"));
+                    }
+                }
+            }
+        }
+    }
+
+    let passed = passed.unwrap_or(counted_passed);
+    let failed = failed.unwrap_or(counted_failed);
+    let skipped = if obj.contains_key("skipped") {
+        skipped
+    } else {
+        counted_skipped
+    };
+    let total = total.unwrap_or(passed + failed + skipped);
+
+    if lines.is_empty() {
+        if let Some(s) = summary_text {
+            lines.push(s.to_string());
+        }
+    }
+
+    let summary_looks_like_error = summary_text.is_some_and(|s| {
+        let lower = s.to_ascii_lowercase();
+        lower.contains("fail")
+            || lower.contains("error")
+            || lower.contains("panic")
+            || lower.contains("timed out")
+    });
+    let success = failed == 0 && !timed_out && !(total == 0 && summary_looks_like_error);
+
+    let summary = if total > 0 {
+        let mut parts = Vec::new();
+        parts.push(format!("{passed} passed"));
+        if failed > 0 {
+            parts.push(format!("{failed} failed"));
+        }
+        if skipped > 0 {
+            parts.push(format!("{skipped} skipped"));
+        }
+        Some(parts.join(", "))
+    } else {
+        summary_text.map(str::to_string)
+    };
+
+    Some(StructuredTestResult {
+        success,
+        summary,
+        lines,
+        failures,
+    })
+}
+
+/// Parses a JVM stack frame such as `at pkg.FooTest.bar(FooTest.java:42)` or
+/// `FooTest.kt:42` into a `TestSourceLocation`, preferring `source_file` when
+/// its basename matches the frame filename.
+fn parse_jvm_stack_frame(
+    frame: &str,
+    cwd: &Path,
+    source_file: Option<&Path>,
+) -> Option<TestSourceLocation> {
+    let inside = frame
+        .rsplit_once('(')
+        .and_then(|(_, rest)| rest.strip_suffix(')'))
+        .unwrap_or(frame.trim());
+    let (file_part, line_str) = inside.rsplit_once(':')?;
+    let line: usize = line_str.parse().ok()?;
+    if line == 0 || file_part.is_empty() {
+        return None;
+    }
+    let path = if let Some(src) = source_file {
+        let src_name = src.file_name().and_then(|n| n.to_str());
+        let frame_name = Path::new(file_part).file_name().and_then(|n| n.to_str());
+        if src_name.is_some() && src_name == frame_name {
+            resolve_test_path(cwd, src)
+        } else {
+            resolve_test_path(cwd, Path::new(file_part))
+        }
+    } else {
+        resolve_test_path(cwd, Path::new(file_part))
+    };
+    Some(TestSourceLocation {
+        path,
+        line,
+        column: None,
+    })
 }
 
 fn failure_quickfix_entry(failure: &TestFailure) -> Option<crate::editor::QuickfixEntry> {
@@ -634,5 +921,45 @@ mod tests {
             extract_summary(&run.lines).as_deref(),
             Some("1 passed, 1 failed")
         );
+    }
+
+    #[test]
+    fn structured_test_envelope_handles_passing_skipped_and_rejects_unrelated_json() {
+        let mut editor = Editor::with_content("");
+        let unrelated = serde_json::json!({"ok": true});
+        assert!(!editor.record_structured_test_run(
+            "lens",
+            "custom".into(),
+            PathBuf::from("/workspace"),
+            None,
+            Duration::from_millis(12),
+            &unrelated,
+        ));
+        assert!(!editor.is_test_panel_open());
+
+        let passing = serde_json::json!({
+            "className": "MathTest",
+            "total": 2,
+            "passed": 1,
+            "failed": 0,
+            "skipped": 1,
+            "tests": [
+                {"methodName": "adds", "status": "passed", "durationMs": 3},
+                {"methodName": "slow", "status": "skipped", "durationMs": 0}
+            ]
+        });
+        assert!(editor.record_structured_test_run(
+            "lens",
+            "▶ Run Tests".into(),
+            PathBuf::from("/workspace"),
+            Some(Path::new("/workspace/MathTest.kt")),
+            Duration::from_millis(15),
+            &passing,
+        ));
+        assert!(editor.is_test_panel_open());
+        let run = editor.test_panel().latest().unwrap();
+        assert_eq!(run.status, TestRunStatus::Passed);
+        assert_eq!(run.summary.as_deref(), Some("1 passed, 1 skipped"));
+        assert!(run.failures.is_empty());
     }
 }

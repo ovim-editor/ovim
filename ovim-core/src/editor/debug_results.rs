@@ -121,6 +121,58 @@ impl Editor {
                 Ok(text) => self.set_hover_info(text),
                 Err(e) => self.set_status_message(format!("{expression}: {e}")),
             },
+            DapResult::VariableSet {
+                epoch,
+                variables_reference,
+                name,
+                result,
+            } => match result {
+                Ok(updated) => {
+                    if self.dap_manager.is_current(epoch) {
+                        if let Some(vars) = self
+                            .dap_manager
+                            .state
+                            .variables
+                            .get_mut(&variables_reference)
+                        {
+                            if let Some(var) = vars.iter_mut().find(|v| v.name == name) {
+                                var.value = updated.value.clone();
+                                if updated.type_.is_some() {
+                                    var.type_ = updated.type_.clone();
+                                }
+                                var.variables_reference = updated.variables_reference;
+                            }
+                        }
+                        self.dap_manager
+                            .queue(crate::dap::PendingDebugAction::RefreshWatches);
+                    }
+                    self.set_status_message(format!("{name} = {}", updated.value));
+                    self.mark_dirty();
+                }
+                Err(e) => self.set_status_message(format!("Set variable '{name}' failed: {e}")),
+            },
+            DapResult::ClassesRedefined { result } => match result {
+                Ok(outcome) => {
+                    let message = outcome.message.unwrap_or_else(|| {
+                        if outcome.reloaded_classes.is_empty() {
+                            "Hot Code Replace: no modified classes found".to_string()
+                        } else {
+                            format!(
+                                "Hot Code Replace reloaded {} class(es)",
+                                outcome.reloaded_classes.len()
+                            )
+                        }
+                    });
+                    self.dap_manager.log_console(message.clone());
+                    self.set_status_message(message);
+                    self.mark_dirty();
+                }
+                Err(e) => {
+                    let message = format!("Hot Code Replace failed: {e}");
+                    self.dap_manager.log_console(message.clone());
+                    self.set_status_message(message);
+                }
+            },
         }
     }
 }

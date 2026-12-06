@@ -99,6 +99,10 @@ pub struct DapCapabilities {
     pub supports_log_points: bool,
     #[serde(default)]
     pub supports_hit_conditional_breakpoints: bool,
+    /// Capability advertised by adapters that support Hot Code Replace
+    /// (`redefineClasses` request, e.g. JVM JDWP debug adapters).
+    #[serde(default)]
+    pub supports_redefine_classes: bool,
     /// Checkboxes the client may show for "break on exceptions".
     #[serde(default)]
     pub exception_breakpoint_filters: Vec<DapExceptionFilter>,
@@ -136,6 +140,29 @@ pub struct DapExceptionDetails {
     pub full_type_name: Option<String>,
 }
 
+/// Answer to standard DAP `setVariable`.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DapSetVariableResult {
+    pub value: String,
+    #[serde(default, rename = "type")]
+    pub type_: Option<String>,
+    #[serde(default)]
+    pub variables_reference: u64,
+}
+
+/// Answer to capability-gated Hot Code Replace (`redefineClasses`).
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DapRedefineClassesResult {
+    #[serde(default)]
+    pub reloaded_classes: Vec<String>,
+    #[serde(default)]
+    pub failed_classes: Vec<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
 impl DapExceptionInfo {
     /// `Type: message`, the way it is shown to the user.
     pub fn summary(&self) -> String {
@@ -151,5 +178,45 @@ impl DapExceptionInfo {
             Some(message) if !message.is_empty() => format!("{type_name}: {message}"),
             _ => type_name.to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deserializes_set_variable_and_redefine_classes_capabilities_and_results() {
+        let caps: DapCapabilities = serde_json::from_value(serde_json::json!({
+            "supportsSetVariable": true,
+            "supportsRedefineClasses": true,
+            "supportsHitConditionalBreakpoints": true,
+            "supportsLogPoints": true
+        }))
+        .unwrap();
+        assert!(caps.supports_set_variable);
+        assert!(caps.supports_redefine_classes);
+        assert!(caps.supports_hit_conditional_breakpoints);
+        assert!(caps.supports_log_points);
+
+        let set_var: DapSetVariableResult = serde_json::from_value(serde_json::json!({
+            "value": "42",
+            "type": "int",
+            "variablesReference": 0
+        }))
+        .unwrap();
+        assert_eq!(set_var.value, "42");
+        assert_eq!(set_var.type_.as_deref(), Some("int"));
+        assert_eq!(set_var.variables_reference, 0);
+
+        let hcr: DapRedefineClassesResult = serde_json::from_value(serde_json::json!({
+            "reloadedClasses": ["com.example.App"],
+            "failedClasses": [],
+            "message": "Reloaded 1 class"
+        }))
+        .unwrap();
+        assert_eq!(hcr.reloaded_classes, vec!["com.example.App".to_string()]);
+        assert!(hcr.failed_classes.is_empty());
+        assert_eq!(hcr.message.as_deref(), Some("Reloaded 1 class"));
     }
 }

@@ -90,6 +90,10 @@ pub(super) fn save_buffer(editor: &mut Editor, opts: SaveOpts<'_>) -> CommandRes
         }
     }
 
+    if targets_current_file {
+        editor.apply_lsp_will_save_wait_until(&resolved);
+    }
+
     match editor.buffer_mut().save_as(&resolved) {
         Ok(_) => {
             let new_path = editor.buffer().file_path().map(|s| s.to_string());

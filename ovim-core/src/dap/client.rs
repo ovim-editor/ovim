@@ -364,6 +364,34 @@ impl DebugAdapterClient {
         Ok((eval_result, type_, variables_reference))
     }
 
+    /// Standard DAP `setVariable`: update a variable's value in the stopped
+    /// debuggee (locals, fields, or array elements).
+    pub async fn set_variable(
+        &self,
+        variables_reference: u64,
+        name: &str,
+        value: &str,
+    ) -> Result<DapSetVariableResult> {
+        let args = serde_json::json!({
+            "variablesReference": variables_reference,
+            "name": name,
+            "value": value,
+        });
+        let result = self.request("setVariable", Some(args)).await?;
+        let parsed: DapSetVariableResult = serde_json::from_value(result)?;
+        Ok(parsed)
+    }
+
+    /// Capability-gated Hot Code Replace (`redefineClasses`): ask the adapter
+    /// to reload modified class bytecode into the running debuggee.
+    pub async fn redefine_classes(&self) -> Result<DapRedefineClassesResult> {
+        let result = self
+            .request("redefineClasses", Some(serde_json::json!({})))
+            .await?;
+        let parsed: DapRedefineClassesResult = serde_json::from_value(result).unwrap_or_default();
+        Ok(parsed)
+    }
+
     /// Asks the adapter to end the session. The adapter may exit without
     /// answering, so this waits at most two seconds; the caller follows up
     /// with [`kill`](Self::kill).

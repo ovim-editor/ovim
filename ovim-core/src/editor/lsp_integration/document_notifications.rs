@@ -145,6 +145,72 @@ impl Editor {
         }
     }
 
+    /// Runs `textDocument/willSaveWaitUntil` against capable LSP servers before
+    /// writing the buffer to disk, applying any returned `TextEdit`s.
+    ///
+    /// Guarded by a lock-free server capability check, a multi-threaded Tokio
+    /// runtime check, and a 500ms timeout so saving never blocks indefinitely
+    /// or fails in synchronous/single-threaded contexts.
+    pub(crate) fn apply_lsp_will_save_wait_until(&mut self, path: &str) {
+        const WILL_SAVE_TIMEOUT: Duration = Duration::from_millis(500);
+
+        let Some(lsp) = self.lsp.state.lsp_manager.clone() else {
+            return;
+        };
+        let Some(language_id) = self.language_id_for_path(path) else {
+            return;
+        };
+        let file_path = std::path::Path::new(path);
+        if !lsp.has_will_save_wait_until(&language_id, file_path) {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        if handle.runtime_flavor() != tokio::runtime::RuntimeFlavor::MultiThread {
+            return;
+        }
+        let Some(uri) = uri_from_file_path(path) else {
+            return;
+        };
+
+        let edits = tokio::task::block_in_place(|| {
+            handle.block_on(async {
+                let _ = tokio::time::timeout(WILL_SAVE_TIMEOUT, self.ensure_lsp_document_synced())
+                    .await;
+                match tokio::time::timeout(
+                    WILL_SAVE_TIMEOUT,
+                    lsp.will_save_wait_until(
+                        &uri,
+                        file_path,
+                        &language_id,
+                        lsp_types::TextDocumentSaveReason::MANUAL,
+                    ),
+                )
+                .await
+                {
+                    Ok(Ok(edits)) => edits,
+                    Ok(Err(e)) => {
+                        crate::lsp_debug!("LSP-WILL-SAVE", "willSaveWaitUntil failed: {}", e);
+                        Vec::new()
+                    }
+                    Err(_) => {
+                        crate::lsp_warn!(
+                            "LSP-WILL-SAVE",
+                            "willSaveWaitUntil timed out after 500ms for {}",
+                            path
+                        );
+                        Vec::new()
+                    }
+                }
+            })
+        });
+
+        if !edits.is_empty() {
+            self.apply_lsp_edits(edits);
+        }
+    }
+
     /// Sends didSave notification to LSP if needed. A refused send (server
     /// not draining stdin) is retried no sooner than `SAVE_RETRY_DELAY`.
     pub async fn send_lsp_save_if_needed(&mut self) {

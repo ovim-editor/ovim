@@ -107,6 +107,14 @@ pub enum PendingDebugAction {
     RefreshWatches,
     /// Evaluate an expression for the hover popup (`K`), with its children.
     EvaluateHover { expression: String },
+    /// Mutate a variable in the stopped frame (DAP `setVariable`).
+    SetVariable {
+        variables_reference: u64,
+        name: String,
+        value: String,
+    },
+    /// Reload modified classes in the live debuggee (`redefineClasses`).
+    RedefineClasses,
 }
 
 /// Central coordinator for debug sessions.
@@ -339,6 +347,23 @@ impl DapManager {
                 .err()
                 .map(|e| format!("{expression}: {e}"))
             }
+            A::SetVariable {
+                variables_reference,
+                name,
+                value,
+            } => self
+                .send(DapCommand::SetVariable {
+                    epoch: self.epoch,
+                    variables_reference,
+                    name,
+                    value,
+                })
+                .err()
+                .map(|e| format!("Set variable error: {e}")),
+            A::RedefineClasses => self
+                .send(DapCommand::RedefineClasses)
+                .err()
+                .map(|e| format!("Hot Code Replace error: {e}")),
         }
     }
 
@@ -660,6 +685,16 @@ impl DapManager {
         self.capabilities
             .as_ref()
             .map(|c| c.supports_hit_conditional_breakpoints)
+    }
+
+    pub fn supports_set_variable(&self) -> Option<bool> {
+        self.capabilities.as_ref().map(|c| c.supports_set_variable)
+    }
+
+    pub fn supports_redefine_classes(&self) -> Option<bool> {
+        self.capabilities
+            .as_ref()
+            .map(|c| c.supports_redefine_classes)
     }
 
     /// Takes in what the session task has reported since the last call:
