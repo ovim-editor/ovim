@@ -111,13 +111,27 @@ impl JsonRpcMessage {
     }
 }
 
-/// Writes a JSON-RPC message with Content-Length header framing
+/// Writes an already-serialized JSON-RPC payload with LSP `Content-Length` framing.
+pub async fn write_raw_message<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    json_bytes: &[u8],
+) -> Result<()> {
+    let content_length = json_bytes.len();
+    writer
+        .write_all(format!("Content-Length: {}\r\n\r\n", content_length).as_bytes())
+        .await?;
+    writer.write_all(json_bytes).await?;
+    writer.flush().await?;
+    Ok(())
+}
+
+/// Writes a JSON-RPC message with Content-Length header framing.
+#[cfg(test)]
 pub async fn write_message<W: AsyncWrite + Unpin>(
     writer: &mut W,
     message: &JsonRpcMessage,
 ) -> Result<()> {
     let json = serde_json::to_string(message)?;
-    let content_length = json.len();
 
     // Debug log outgoing messages
     if message.is_notification() {
@@ -135,16 +149,7 @@ pub async fn write_message<W: AsyncWrite + Unpin>(
         }
     }
 
-    // Write headers
-    writer
-        .write_all(format!("Content-Length: {}\r\n\r\n", content_length).as_bytes())
-        .await?;
-
-    // Write body
-    writer.write_all(json.as_bytes()).await?;
-    writer.flush().await?;
-
-    Ok(())
+    write_raw_message(writer, json.as_bytes()).await
 }
 
 #[cfg(test)]

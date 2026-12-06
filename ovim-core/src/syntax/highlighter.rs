@@ -11,11 +11,11 @@ use tree_sitter::{Parser, Query, QueryCursor, Tree};
 /// entire buffer into a `String` just to satisfy the query cursor's text
 /// matching predicates (`#eq?`, `#match?`). Most highlight queries don't
 /// invoke this — but when they do we walk rope chunks directly.
-struct RopeTextProvider<'a> {
-    rope: &'a Rope,
+pub(super) struct RopeTextProvider<'a> {
+    pub(super) rope: &'a Rope,
 }
 
-struct RopeChunkIter<'a> {
+pub(super) struct RopeChunkIter<'a> {
     rope: &'a Rope,
     pos: usize,
     end: usize,
@@ -53,17 +53,29 @@ impl<'a> tree_sitter::TextProvider<&'a [u8]> for RopeTextProvider<'a> {
     }
 }
 
-/// Build a tree-sitter chunk callback that streams bytes from a rope.
-///
-/// The closure is what we hand to `Parser::parse_with_options` so we can
-/// parse a rope without first materialising it into one big `String`. Each
-/// call returns the *suffix* of the chunk containing `byte` — tree-sitter
-/// will keep calling with advancing offsets until it gets an empty slice.
-/// Return `(line_start_bytes, line_end_bytes)` mirroring the semantics of
-/// `String::lines()` — a trailing newline does NOT add a phantom empty line,
-/// so the returned vectors are indexable identically to the existing
-/// `cached_highlights` cache built from the `&str` path.
-fn rope_line_byte_offsets(rope: &Rope) -> (Vec<usize>, Vec<usize>) {
+/// Borrow a UTF-8 byte range from a rope when it lies inside a single chunk,
+/// falling back to allocating only that slice when it crosses chunk boundaries.
+pub(super) fn rope_byte_slice_cow<'a>(
+    rope: &'a Rope,
+    range: Range<usize>,
+) -> std::borrow::Cow<'a, str> {
+    let end = range.end.min(rope.len_bytes());
+    let start = range.start.min(end);
+    let slice = rope.byte_slice(start..end);
+    match slice.as_str() {
+        Some(s) => std::borrow::Cow::Borrowed(s),
+        None => std::borrow::Cow::Owned(slice.to_string()),
+    }
+}
+
+/// Return `(line_start_bytes, line_end_bytes)` for `start_line..end_line`,
+/// mirroring `String::lines()` (no phantom trailing empty line after a final
+/// `\n`) without scanning lines outside the requested range.
+fn rope_line_byte_offsets_range(
+    rope: &Rope,
+    start_line: usize,
+    end_line: usize,
+) -> (Vec<usize>, Vec<usize>) {
     let total_bytes = rope.len_bytes();
     let raw_lines = rope.len_lines();
     // Drop the phantom trailing empty line when the buffer ends with '\n',
@@ -75,10 +87,16 @@ fn rope_line_byte_offsets(rope: &Rope) -> (Vec<usize>, Vec<usize>) {
         raw_lines
     };
 
-    let mut line_start_bytes = Vec::with_capacity(effective_lines);
-    let mut line_end_bytes = Vec::with_capacity(effective_lines);
-    for i in 0..effective_lines {
-        let start = rope.line_to_byte(i);
+    let actual_end = end_line.min(effective_lines);
+    let actual_len = actual_end.saturating_sub(start_line);
+    if actual_len == 0 {
+        return (Vec::new(), Vec::new());
+    }
+
+    let mut line_start_bytes = Vec::with_capacity(actual_len);
+    let mut line_end_bytes = Vec::with_capacity(actual_len);
+    let mut start = rope.line_to_byte(start_line);
+    for i in start_line..actual_end {
         // For all but the last effective line, the next line's start - 1 is
         // the byte position of the terminating '\n'; trim it off so byte
         // offsets are line-content-relative.
@@ -94,8 +112,65 @@ fn rope_line_byte_offsets(rope: &Rope) -> (Vec<usize>, Vec<usize>) {
         };
         line_start_bytes.push(start);
         line_end_bytes.push(end);
+        start = raw_next;
     }
     (line_start_bytes, line_end_bytes)
+}
+
+/// Return `(line_start_bytes, line_end_bytes)` for all lines in `rope`.
+fn rope_line_byte_offsets(rope: &Rope) -> (Vec<usize>, Vec<usize>) {
+    rope_line_byte_offsets_range(rope, 0, rope.len_lines())
+}
+
+/// Return `(line_start_bytes, line_end_bytes)` for `start_line..end_line` of
+/// `source`, matching `str::lines()` without collecting or indexing lines
+/// outside the requested range.
+fn str_line_byte_offsets_range(
+    source: &str,
+    start_line: usize,
+    end_line: usize,
+) -> (Vec<usize>, Vec<usize>) {
+    let target_len = end_line.saturating_sub(start_line);
+    if target_len == 0 || source.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+
+    let bytes = source.as_bytes();
+    let mut pos = 0;
+    for _ in 0..start_line {
+        match bytes[pos..].iter().position(|&b| b == b'\n') {
+            Some(rel) => pos += rel + 1,
+            None => return (Vec::new(), Vec::new()),
+        }
+    }
+
+    let initial_cap = target_len
+        .min(bytes.len().saturating_sub(pos).saturating_add(1))
+        .min(1024);
+    let mut starts = Vec::with_capacity(initial_cap);
+    let mut ends = Vec::with_capacity(initial_cap);
+    for _ in 0..target_len {
+        if pos >= bytes.len() {
+            break;
+        }
+        let line_start = pos;
+        let (line_end, next_pos) = match bytes[pos..].iter().position(|&b| b == b'\n') {
+            Some(rel) => {
+                let nl = pos + rel;
+                let end = if nl > line_start && bytes[nl - 1] == b'\r' {
+                    nl - 1
+                } else {
+                    nl
+                };
+                (end, nl + 1)
+            }
+            None => (bytes.len(), bytes.len()),
+        };
+        starts.push(line_start);
+        ends.push(line_end);
+        pos = next_pos;
+    }
+    (starts, ends)
 }
 
 /// Update a `(start, end)` dirty byte range with a new tree-sitter
@@ -410,18 +485,13 @@ impl SyntaxHighlighter {
             return Vec::new();
         };
 
-        let range_len = end_line.saturating_sub(start_line);
-        if range_len == 0 {
-            return Vec::new();
-        }
-
-        let (line_start_bytes, line_end_bytes_all) = rope_line_byte_offsets(rope);
-        let line_count = line_start_bytes.len();
-        let actual_end = end_line.min(line_count);
-        let actual_len = actual_end.saturating_sub(start_line);
+        let (line_start_bytes, line_end_bytes) =
+            rope_line_byte_offsets_range(rope, start_line, end_line);
+        let actual_len = line_start_bytes.len();
         if actual_len == 0 {
             return Vec::new();
         }
+        let actual_end = start_line + actual_len;
 
         let mut line_highlights: Vec<Vec<(Range<usize>, HighlightGroup)>> =
             vec![Vec::new(); actual_len];
@@ -437,11 +507,6 @@ impl SyntaxHighlighter {
             },
         );
 
-        // Slice of line_end_bytes covering the requested range — used for
-        // binary-search-based capture distribution like the &str path.
-        let viewport_line_end_bytes: Vec<usize> =
-            line_end_bytes_all[start_line..actual_end].to_vec();
-
         let text_provider = RopeTextProvider { rope };
         let mut matches = cursor.matches(&self.query, tree.root_node(), text_provider);
 
@@ -454,8 +519,7 @@ impl SyntaxHighlighter {
                 let capture_name = &self.capture_names[capture.index as usize];
                 let group = Self::capture_to_highlight_group(capture_name);
 
-                let first_rel =
-                    viewport_line_end_bytes.partition_point(|&line_end| line_end <= start_byte);
+                let first_rel = line_end_bytes.partition_point(|&line_end| line_end <= start_byte);
 
                 for (rel_idx, highlights) in line_highlights
                     .iter_mut()
@@ -463,13 +527,12 @@ impl SyntaxHighlighter {
                     .take(actual_len)
                     .skip(first_rel)
                 {
-                    let line_idx = start_line + rel_idx;
-                    let line_start_byte = line_start_bytes[line_idx];
+                    let line_start_byte = line_start_bytes[rel_idx];
                     if line_start_byte >= end_byte {
                         break;
                     }
                     let col_start = start_byte.saturating_sub(line_start_byte);
-                    let line_end_byte = line_end_bytes_all[line_idx];
+                    let line_end_byte = line_end_bytes[rel_idx];
                     let line_len = line_end_byte - line_start_byte;
                     let col_end = if end_byte <= line_end_byte {
                         end_byte - line_start_byte
@@ -498,28 +561,17 @@ impl SyntaxHighlighter {
             return Vec::new();
         };
 
-        let lines: Vec<&str> = source.lines().collect();
-        let mut line_highlights: Vec<Vec<(Range<usize>, HighlightGroup)>> =
-            vec![Vec::new(); lines.len()];
-
-        // Calculate line byte offsets once
-        let mut line_start_bytes = Vec::with_capacity(lines.len());
-        let mut offset = 0;
-        for line in &lines {
-            line_start_bytes.push(offset);
-            offset += line.len() + 1; // +1 for newline
+        let (line_start_bytes, line_end_bytes) = str_line_byte_offsets_range(source, 0, usize::MAX);
+        let line_count = line_start_bytes.len();
+        if line_count == 0 {
+            return Vec::new();
         }
+        let mut line_highlights: Vec<Vec<(Range<usize>, HighlightGroup)>> =
+            vec![Vec::new(); line_count];
 
         // Query the tree ONCE for all matches
         let mut cursor = QueryCursor::new();
         let mut matches = cursor.matches(&self.query, tree.root_node(), source.as_bytes());
-
-        // Precompute line end bytes for binary search
-        let line_end_bytes: Vec<usize> = lines
-            .iter()
-            .zip(line_start_bytes.iter())
-            .map(|(line, &start)| start + line.len())
-            .collect();
 
         // Distribute captures to lines using binary search
         while let Some(m) = matches.next() {
@@ -537,7 +589,7 @@ impl SyntaxHighlighter {
                 let first_line = line_end_bytes.partition_point(|&line_end| line_end <= start_byte);
 
                 // Walk forward from there until lines no longer overlap
-                for line_idx in first_line..lines.len() {
+                for line_idx in first_line..line_count {
                     let line_start_byte = line_start_bytes[line_idx];
 
                     // Past the capture — no more lines can overlap
@@ -547,8 +599,8 @@ impl SyntaxHighlighter {
 
                     // Convert to column range relative to line start
                     let col_start = start_byte.saturating_sub(line_start_byte);
-                    let line_len = lines[line_idx].len();
-                    let line_end_byte = line_start_byte + line_len;
+                    let line_end_byte = line_end_bytes[line_idx];
+                    let line_len = line_end_byte - line_start_byte;
                     let col_end = if end_byte <= line_end_byte {
                         end_byte - line_start_byte
                     } else {
@@ -581,28 +633,16 @@ impl SyntaxHighlighter {
             return Vec::new();
         };
 
-        let range_len = end_line.saturating_sub(start_line);
-        if range_len == 0 {
-            return Vec::new();
-        }
-
-        let lines: Vec<&str> = source.lines().collect();
-        let actual_end = end_line.min(lines.len());
-        let actual_len = actual_end.saturating_sub(start_line);
+        let (line_start_bytes, line_end_bytes) =
+            str_line_byte_offsets_range(source, start_line, end_line);
+        let actual_len = line_start_bytes.len();
         if actual_len == 0 {
             return Vec::new();
         }
+        let actual_end = start_line + actual_len;
 
         let mut line_highlights: Vec<Vec<(Range<usize>, HighlightGroup)>> =
             vec![Vec::new(); actual_len];
-
-        // Calculate byte offsets for lines in range
-        let mut line_start_bytes = Vec::with_capacity(lines.len());
-        let mut offset = 0;
-        for line in &lines {
-            line_start_bytes.push(offset);
-            offset += line.len() + 1; // +1 for newline
-        }
 
         // Restrict query cursor to the viewport line range
         let mut cursor = QueryCursor::new();
@@ -615,11 +655,6 @@ impl SyntaxHighlighter {
                 column: 0,
             },
         );
-
-        // Precompute line end bytes for the range (binary search target)
-        let line_end_bytes: Vec<usize> = (start_line..actual_end)
-            .map(|i| line_start_bytes[i] + lines[i].len())
-            .collect();
 
         let mut matches = cursor.matches(&self.query, tree.root_node(), source.as_bytes());
 
@@ -642,16 +677,15 @@ impl SyntaxHighlighter {
                     .take(actual_len)
                     .skip(first_rel)
                 {
-                    let line_idx = start_line + rel_idx;
-                    let line_start_byte = line_start_bytes[line_idx];
+                    let line_start_byte = line_start_bytes[rel_idx];
 
                     if line_start_byte >= end_byte {
                         break;
                     }
 
                     let col_start = start_byte.saturating_sub(line_start_byte);
-                    let line_len = lines[line_idx].len();
-                    let line_end_byte = line_start_byte + line_len;
+                    let line_end_byte = line_end_bytes[rel_idx];
+                    let line_len = line_end_byte - line_start_byte;
                     let col_end = if end_byte <= line_end_byte {
                         end_byte - line_start_byte
                     } else {
@@ -1217,6 +1251,64 @@ third line";"#;
 
         assert!(h.highlights_for_line(999, source).is_empty());
         assert!(h.highlights_for_line_range(source, 5, 10).is_empty());
+        let rope = Rope::from_str(source);
+        assert!(h.highlights_for_line_range_rope(&rope, 5, 10).is_empty());
+    }
+
+    #[test]
+    fn test_line_range_rope_and_str_match_all_lines_across_edges() {
+        for source in [
+            "",
+            "let x = 1;",
+            "fn a() {}\nlet b = 2;\nlet c = \"hi\";\n",
+            "fn a() {}\nlet b = 2;\nlet c = \"hi\";",
+            "fn a() {}\r\nlet b = 2;\r\nlet c = \"hi\";\r\n",
+        ] {
+            let mut h =
+                SyntaxHighlighter::new(Language::Rust).expect("Rust highlighter should be created");
+            let rope = Rope::from_str(source);
+            h.parse_rope(&rope);
+
+            let all_rope = h.highlights_for_all_lines_rope(&rope);
+            let all_str = h.highlights_for_all_lines(source);
+            assert!(
+                all_rope.len() >= all_str.len(),
+                "rope should have at least as many lines as str::lines() for {source:?}"
+            );
+            assert_eq!(
+                &all_rope[..all_str.len()],
+                &all_str[..],
+                "shared lines should match between rope and str for {source:?}"
+            );
+
+            let max_lines = all_rope.len().max(all_str.len());
+            for start in 0..=max_lines + 1 {
+                for end in start..=max_lines + 2 {
+                    let range_rope = h.highlights_for_line_range_rope(&rope, start, end);
+                    let range_str = h.highlights_for_line_range(source, start, end);
+                    let expected_rope_end = end.min(all_rope.len());
+                    let expected_rope = if start < expected_rope_end {
+                        &all_rope[start..expected_rope_end]
+                    } else {
+                        &[]
+                    };
+                    let expected_str_end = end.min(all_str.len());
+                    let expected_str = if start < expected_str_end {
+                        &all_str[start..expected_str_end]
+                    } else {
+                        &[]
+                    };
+                    assert_eq!(
+                        range_rope, expected_rope,
+                        "rope range {start}..{end} mismatch for {source:?}"
+                    );
+                    assert_eq!(
+                        range_str, expected_str,
+                        "str range {start}..{end} mismatch for {source:?}"
+                    );
+                }
+            }
+        }
     }
 
     fn groovy_has_error(src: &str) -> bool {

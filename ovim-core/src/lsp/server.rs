@@ -6,7 +6,7 @@
 //! - Request/response matching
 //! - Initialization handshake
 
-use super::protocol::{write_message, JsonRpcMessage, RequestId};
+use super::protocol::{write_raw_message, JsonRpcMessage, RequestId};
 use super::supervisor::{RestartPolicy, TaskHealth, TaskSupervisor};
 use anyhow::{anyhow, Context, Result};
 use lsp_types::{
@@ -431,8 +431,54 @@ impl Drop for CancelOnDrop {
         }
         let cancel =
             JsonRpcMessage::notification("$/cancelRequest".to_string(), json!({ "id": self.id }));
-        let _ = self.server.enqueue(cancel);
+        if let Ok(payload) =
+            serialize_outgoing_message(&cancel, "Notification", Some("$/cancelRequest"))
+        {
+            let _ = self.server.enqueue(payload);
+        }
     }
+}
+
+/// Serializes an outgoing JSON-RPC message once, validates its byte size
+/// against [`MAX_MESSAGE_SIZE`], logs outgoing requests/notifications, and
+/// returns the UTF-8 JSON bytes ready for framing by the writer task.
+fn serialize_outgoing_message(
+    msg: &JsonRpcMessage,
+    kind: &str,
+    method: Option<&str>,
+) -> Result<Vec<u8>> {
+    let json = serde_json::to_string(msg)
+        .with_context(|| format!("Failed to serialize outgoing {}", kind.to_lowercase()))?;
+    let serialized_size = json.len();
+    if serialized_size > MAX_MESSAGE_SIZE {
+        return match method {
+            Some(m) => Err(anyhow!(
+                "{} '{}' too large: {} bytes (max {} bytes / {:.1} MB)",
+                kind,
+                m,
+                serialized_size,
+                MAX_MESSAGE_SIZE,
+                MAX_MESSAGE_SIZE as f64 / (1024.0 * 1024.0)
+            )),
+            None => Err(anyhow!(
+                "{} too large: {} bytes (max {} bytes / {:.1} MB)",
+                kind,
+                serialized_size,
+                MAX_MESSAGE_SIZE,
+                MAX_MESSAGE_SIZE as f64 / (1024.0 * 1024.0)
+            )),
+        };
+    }
+    if msg.is_notification() {
+        if let Some(m) = &msg.method {
+            crate::lsp_debug!("LSP-OUT", "Sending notification: {} | Body: {}", m, json);
+        }
+    } else if msg.is_request() {
+        if let Some(m) = &msg.method {
+            crate::lsp_debug!("LSP-OUT", "Sending request: {} | Body: {}", m, json);
+        }
+    }
+    Ok(json.into_bytes())
 }
 
 /// A language server process
@@ -490,10 +536,10 @@ struct LanguageServerInner {
     /// Next request ID
     next_request_id: AtomicU64,
 
-    /// Channel to send outgoing messages. Unbounded so that no caller on
-    /// the editor loop ever parks behind the writer task; `outgoing_depth`
-    /// plus `OUTGOING_QUEUE_LIMIT` bound it by policy instead.
-    outgoing_tx: mpsc::UnboundedSender<JsonRpcMessage>,
+    /// Channel to send pre-serialized outgoing JSON-RPC payloads. Unbounded
+    /// so that no caller on the editor loop ever parks behind the writer task;
+    /// `outgoing_depth` plus `OUTGOING_QUEUE_LIMIT` bound it by policy instead.
+    outgoing_tx: mpsc::UnboundedSender<Vec<u8>>,
 
     /// Messages queued for the writer task that it has not finished
     /// writing yet (including the one it is currently blocked on).
@@ -646,7 +692,7 @@ impl LanguageServer {
             .take()
             .ok_or_else(|| anyhow!("Failed to open stderr"))?;
 
-        let (outgoing_tx, mut outgoing_rx) = mpsc::unbounded_channel::<JsonRpcMessage>();
+        let (outgoing_tx, mut outgoing_rx) = mpsc::unbounded_channel::<Vec<u8>>();
         let (incoming_tx, incoming_rx) = mpsc::channel::<JsonRpcMessage>(100);
 
         // Wrap stdin in Arc so writer task can clone it
@@ -690,9 +736,9 @@ impl LanguageServer {
         let writer_lang = inner.language.clone();
         let writer_inner = inner.clone();
         tokio::spawn(async move {
-            while let Some(msg) = outgoing_rx.recv().await {
+            while let Some(payload) = outgoing_rx.recv().await {
                 let mut stdin_guard = stdin_clone.lock().await;
-                let written = write_message(&mut *stdin_guard, &msg).await;
+                let written = write_raw_message(&mut *stdin_guard, &payload).await;
                 // Counted while queued and while blocked in the write above,
                 // so a server that stops reading shows up as depth growth.
                 writer_inner.outgoing_depth.fetch_sub(1, Ordering::AcqRel);
@@ -1524,23 +1570,10 @@ impl LanguageServer {
             }
         }
 
-        // Build request message
+        // Build request message and serialize once for both size validation
+        // and wire transmission (avoids double serialization).
         let msg = JsonRpcMessage::request(request_id.clone(), method.to_string(), params);
-
-        // Check message size by serializing to bytes (avoids double serialization)
-        // The write_message function will serialize again, but we need size check first
-        let serialized_size = serde_json::to_vec(&msg)
-            .context("Failed to estimate request size")?
-            .len();
-        if serialized_size > MAX_MESSAGE_SIZE {
-            return Err(anyhow!(
-                "Request '{}' too large: {} bytes (max {} bytes / {:.1} MB)",
-                method,
-                serialized_size,
-                MAX_MESSAGE_SIZE,
-                MAX_MESSAGE_SIZE as f64 / (1024.0 * 1024.0)
-            ));
-        }
+        let payload = serialize_outgoing_message(&msg, "Request", Some(method))?;
 
         // Check if server is still alive before sending
         {
@@ -1578,7 +1611,7 @@ impl LanguageServer {
         }
 
         // THEN send — if send fails, clean up the registration.
-        if self.enqueue(msg).is_err() {
+        if self.enqueue(payload).is_err() {
             let mut pending = self.inner.pending_requests.lock().await;
             pending.remove(&request_id);
             return Err(anyhow!(
@@ -1670,21 +1703,7 @@ impl LanguageServer {
     /// Sends a notification (no response expected)
     pub async fn notify(&self, method: &str, params: Value) -> Result<()> {
         let msg = JsonRpcMessage::notification(method.to_string(), params);
-
-        // Check message size by serializing to bytes (avoids double serialization)
-        // The write_message function will serialize again, but we need size check first
-        let serialized_size = serde_json::to_vec(&msg)
-            .context("Failed to estimate notification size")?
-            .len();
-        if serialized_size > MAX_MESSAGE_SIZE {
-            return Err(anyhow!(
-                "Notification '{}' too large: {} bytes (max {} bytes / {:.1} MB)",
-                method,
-                serialized_size,
-                MAX_MESSAGE_SIZE,
-                MAX_MESSAGE_SIZE as f64 / (1024.0 * 1024.0)
-            ));
-        }
+        let payload = serialize_outgoing_message(&msg, "Notification", Some(method))?;
 
         // Never wait for the writer task here. Notifications are sent inline
         // from the editor loop (didChange flush before completion, didSave
@@ -1698,7 +1717,7 @@ impl LanguageServer {
                 depth,
             }));
         }
-        self.enqueue(msg).map_err(|_| {
+        self.enqueue(payload).map_err(|_| {
             anyhow!(
                 "LSP server not responding: channel closed (notification: {})",
                 method
@@ -1706,11 +1725,11 @@ impl LanguageServer {
         })
     }
 
-    /// Hands a message to the writer task without waiting. Fails only when
-    /// the writer has exited (closed channel).
-    fn enqueue(&self, msg: JsonRpcMessage) -> std::result::Result<(), ()> {
+    /// Hands a pre-serialized payload to the writer task without waiting.
+    /// Fails only when the writer has exited (closed channel).
+    fn enqueue(&self, payload: Vec<u8>) -> std::result::Result<(), ()> {
         self.inner.outgoing_depth.fetch_add(1, Ordering::AcqRel);
-        self.inner.outgoing_tx.send(msg).map_err(|_| {
+        self.inner.outgoing_tx.send(payload).map_err(|_| {
             self.inner.outgoing_depth.fetch_sub(1, Ordering::AcqRel);
         })
     }
@@ -1744,20 +1763,9 @@ impl LanguageServer {
 
     /// Sends a response to a request from the server
     pub async fn send_response(&self, response: JsonRpcMessage) -> Result<()> {
-        // Check message size
-        let serialized_size = serde_json::to_vec(&response)
-            .context("Failed to estimate response size")?
-            .len();
-        if serialized_size > MAX_MESSAGE_SIZE {
-            return Err(anyhow!(
-                "Response too large: {} bytes (max {} bytes / {:.1} MB)",
-                serialized_size,
-                MAX_MESSAGE_SIZE,
-                MAX_MESSAGE_SIZE as f64 / (1024.0 * 1024.0)
-            ));
-        }
+        let payload = serialize_outgoing_message(&response, "Response", None)?;
 
-        self.enqueue(response)
+        self.enqueue(payload)
             .map_err(|_| anyhow!("Failed to send response"))?;
         Ok(())
     }

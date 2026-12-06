@@ -322,21 +322,16 @@ impl Buffer {
         if let Ok(mut highlighter) = SyntaxHighlighter::new(lang) {
             highlighter.parse_rope(&self.rope);
 
-            // For markdown files, also build code block cache. The code block
-            // cache builder still consumes `&str`, so allocate once here. (A
-            // future change can move it to a rope-aware path; for now the
-            // markdown path is rarer than the hot edit path.)
             if highlighter.supports_code_fences() {
                 if let Some(tree) = highlighter.tree() {
-                    let source = self.rope.to_string();
-                    let mut cache = crate::syntax::CodeBlockCache::new();
-                    cache.update_from_tree(
-                        tree,
-                        &source,
-                        self.highlight_version,
-                        &self.language_catalog,
-                    );
-                    self.code_block_cache = Some(cache);
+                    self.code_block_cache
+                        .get_or_insert_with(CodeBlockCache::new)
+                        .update_from_tree_rope(
+                            tree,
+                            &self.rope,
+                            self.highlight_version,
+                            &self.language_catalog,
+                        );
                 }
             }
             self.rebuild_injection_cache(&highlighter, self.highlight_version);
@@ -351,9 +346,9 @@ impl Buffer {
 
     /// Rebuilds the embedded-language injection cache (e.g. Astro
     /// frontmatter/script/style blocks) from `highlighter`'s current tree.
-    /// No-op for grammars without an injection query. Still `&str`-based —
-    /// injection-bearing grammars are rare, so this isn't on the hot edit
-    /// path.
+    /// No-op for grammars without an injection query. Reuses the existing
+    /// `InjectionCache` so compiled embedded-language highlighters persist
+    /// across rebuilds.
     fn rebuild_injection_cache(&mut self, highlighter: &SyntaxHighlighter, version: u64) {
         let Some(injection_query) = highlighter.injection_query() else {
             return;
@@ -361,16 +356,15 @@ impl Buffer {
         let Some(tree) = highlighter.tree() else {
             return;
         };
-        let source = self.rope.to_string();
-        let mut cache = InjectionCache::new();
-        cache.update_from_tree(
-            tree,
-            &source,
-            injection_query,
-            version,
-            &self.language_catalog,
-        );
-        self.injection_cache = Some(cache);
+        self.injection_cache
+            .get_or_insert_with(InjectionCache::new)
+            .update_from_tree_rope(
+                tree,
+                &self.rope,
+                injection_query,
+                version,
+                &self.language_catalog,
+            );
     }
 
     /// Rope-aware highlight cache builder. Avoids the per-build `String`
@@ -379,20 +373,16 @@ impl Buffer {
         self.cached_highlights = Some(highlighter.highlights_for_all_lines_rope(&self.rope));
         self.highlight_projection_generation = self.highlight_projection_generation.wrapping_add(1);
 
-        // For markdown-style files, also build code block cache. The
-        // code-block builder still needs `&str` for its tree walk; allocate
-        // only on the markdown path (much rarer than per-edit rehighlight).
         if highlighter.supports_code_fences() {
             if let Some(tree) = highlighter.tree() {
-                let source = self.rope.to_string();
-                let mut cache = CodeBlockCache::new();
-                cache.update_from_tree(
-                    tree,
-                    &source,
-                    self.highlight_version,
-                    &self.language_catalog,
-                );
-                self.code_block_cache = Some(cache);
+                self.code_block_cache
+                    .get_or_insert_with(CodeBlockCache::new)
+                    .update_from_tree_rope(
+                        tree,
+                        &self.rope,
+                        self.highlight_version,
+                        &self.language_catalog,
+                    );
             }
         }
         self.rebuild_injection_cache(highlighter, self.highlight_version);
@@ -735,7 +725,7 @@ impl Buffer {
         };
 
         // For markdown files NOT inside fenced code blocks, overlay inline `code` spans
-        if let Some(ref code_cache) = self.code_block_cache {
+        if let Some(code_cache) = self.code_block_cache.as_ref().filter(|c| c.is_valid()) {
             if !code_cache.is_line_in_code_block(line_idx) {
                 let inline_spans = if let Some(line_text) = self.rope.line(line_idx).as_str() {
                     find_inline_code_spans(line_text)
@@ -972,16 +962,14 @@ impl Buffer {
             }
         }
 
-        // For markdown-style files, also rebuild code block cache. Still
-        // &str-based — markdown is the rarer path; the hot path is
-        // non-markdown edits.
+        // For markdown-style files, also rebuild code block cache (reusing
+        // compiled per-language highlighters and slicing directly from the rope).
         if supports_code_fences {
             if let Some(syntax) = self.syntax.as_ref() {
                 if let Some(tree) = syntax.tree() {
-                    let content = self.rope.to_string();
-                    let mut cache = CodeBlockCache::new();
-                    cache.update_from_tree(tree, &content, version, &self.language_catalog);
-                    self.code_block_cache = Some(cache);
+                    self.code_block_cache
+                        .get_or_insert_with(CodeBlockCache::new)
+                        .update_from_tree_rope(tree, &self.rope, version, &self.language_catalog);
                 }
             }
         }
@@ -990,16 +978,15 @@ impl Buffer {
         // Astro frontmatter/script/style blocks).
         if let Some(syntax) = self.syntax.as_ref() {
             if let (Some(injection_query), Some(tree)) = (syntax.injection_query(), syntax.tree()) {
-                let content = self.rope.to_string();
-                let mut cache = InjectionCache::new();
-                cache.update_from_tree(
-                    tree,
-                    &content,
-                    injection_query,
-                    version,
-                    &self.language_catalog,
-                );
-                self.injection_cache = Some(cache);
+                self.injection_cache
+                    .get_or_insert_with(InjectionCache::new)
+                    .update_from_tree_rope(
+                        tree,
+                        &self.rope,
+                        injection_query,
+                        version,
+                        &self.language_catalog,
+                    );
             }
         }
 
@@ -1051,36 +1038,43 @@ impl Buffer {
         // For markdown-style files, also rebuild the code block cache so that
         // language-specific highlighting inside fenced code blocks is
         // available immediately (not deferred to the debounced full rebuild).
-        if syntax.supports_code_fences() && self.code_block_cache.is_none() {
+        if syntax.supports_code_fences()
+            && self
+                .code_block_cache
+                .as_ref()
+                .is_none_or(|cache| !cache.is_valid())
+        {
             if let Some(tree) = syntax.tree() {
-                let content = self.rope.to_string();
-                let mut cb_cache = CodeBlockCache::new();
-                cb_cache.update_from_tree(
-                    tree,
-                    &content,
-                    self.highlight_version,
-                    &self.language_catalog,
-                );
-                self.code_block_cache = Some(cb_cache);
+                self.code_block_cache
+                    .get_or_insert_with(CodeBlockCache::new)
+                    .update_from_tree_rope(
+                        tree,
+                        &self.rope,
+                        self.highlight_version,
+                        &self.language_catalog,
+                    );
             }
         }
 
         // Same idea for embedded-language injections (Astro etc.), but query
         // only the viewport. Rebuilding every interpolation in the document
         // here made the synchronous per-keystroke path grow with file size.
-        if self.injection_cache.is_none() {
+        if self
+            .injection_cache
+            .as_ref()
+            .is_none_or(|cache| !cache.is_valid())
+        {
             if let (Some(injection_query), Some(tree)) = (syntax.injection_query(), syntax.tree()) {
-                let content = self.rope.to_string();
-                let mut cache = InjectionCache::new();
-                cache.update_from_tree_for_line_range(
-                    tree,
-                    &content,
-                    injection_query,
-                    self.highlight_version,
-                    &self.language_catalog,
-                    start_line..actual_end,
-                );
-                self.injection_cache = Some(cache);
+                self.injection_cache
+                    .get_or_insert_with(InjectionCache::new)
+                    .update_from_tree_for_line_range_rope(
+                        tree,
+                        &self.rope,
+                        injection_query,
+                        self.highlight_version,
+                        &self.language_catalog,
+                        start_line..actual_end,
+                    );
             }
         }
         self.highlight_projection_generation = self.highlight_projection_generation.wrapping_add(1);

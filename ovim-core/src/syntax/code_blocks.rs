@@ -9,8 +9,11 @@
 
 use crate::language_catalog::LanguageCatalog;
 
-use super::highlighter::SyntaxHighlighter;
+use super::highlighter::{rope_byte_slice_cow, SyntaxHighlighter};
 use super::theme::HighlightGroup;
+use ropey::Rope;
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::ops::Range;
 use tree_sitter::Tree;
 
@@ -32,12 +35,47 @@ pub struct CodeBlock {
 }
 
 /// Cache for code block syntax highlighting in markdown files
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct CodeBlockCache {
     /// All code blocks found in the document
     blocks: Vec<CodeBlock>,
     /// Version counter for cache invalidation
     version: u64,
+    /// Whether `blocks` reflects the latest document state (false after
+    /// `invalidate()`, while keeping `highlighters` warm across edits).
+    valid: bool,
+    /// Cached per-language highlighters (Tree-sitter Parser + compiled Query)
+    /// reused across blocks of the same language and across rebuilds.
+    highlighters: HashMap<String, SyntaxHighlighter>,
+}
+
+impl std::fmt::Debug for CodeBlockCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CodeBlockCache")
+            .field("blocks", &self.blocks)
+            .field("version", &self.version)
+            .field("valid", &self.valid)
+            .field("cached_languages", &self.highlighters.len())
+            .finish()
+    }
+}
+
+enum BlockSource<'a> {
+    Str(&'a str),
+    Rope(&'a Rope),
+}
+
+impl<'a> BlockSource<'a> {
+    fn slice(&self, range: Range<usize>) -> Cow<'a, str> {
+        match self {
+            BlockSource::Str(s) => {
+                let end = range.end.min(s.len());
+                let start = range.start.min(end);
+                Cow::Borrowed(&s[start..end])
+            }
+            BlockSource::Rope(rope) => rope_byte_slice_cow(rope, range),
+        }
+    }
 }
 
 impl CodeBlockCache {
@@ -46,10 +84,22 @@ impl CodeBlockCache {
         Self::default()
     }
 
-    /// Updates the cache from a markdown parse tree
+    /// Clears stale code block highlights after a buffer edit while keeping
+    /// compiled per-language highlighters warm for the next rebuild.
+    pub fn invalidate(&mut self) {
+        self.blocks.clear();
+        self.valid = false;
+    }
+
+    /// Returns whether this cache holds up-to-date code block highlights.
+    pub fn is_valid(&self) -> bool {
+        self.valid
+    }
+
+    /// Updates the cache from a markdown parse tree backed by `&str`.
     ///
     /// Walks the tree to find `fenced_code_block` nodes, extracts language info,
-    /// parses code content with language-specific highlighter, and caches results.
+    /// parses code content with cached language-specific highlighters, and caches results.
     /// Info strings resolve against `catalog`, so plugin languages participate.
     pub fn update_from_tree(
         &mut self,
@@ -58,14 +108,37 @@ impl CodeBlockCache {
         version: u64,
         catalog: &LanguageCatalog,
     ) {
+        self.update_from_source(tree, BlockSource::Str(source), version, catalog);
+    }
+
+    /// Rope-aware analogue of [`Self::update_from_tree`]. Extracts only each
+    /// fenced code block's slice instead of copying the entire document.
+    pub fn update_from_tree_rope(
+        &mut self,
+        tree: &Tree,
+        rope: &Rope,
+        version: u64,
+        catalog: &LanguageCatalog,
+    ) {
+        self.update_from_source(tree, BlockSource::Rope(rope), version, catalog);
+    }
+
+    fn update_from_source(
+        &mut self,
+        tree: &Tree,
+        source: BlockSource<'_>,
+        version: u64,
+        catalog: &LanguageCatalog,
+    ) {
         self.blocks.clear();
         self.version = version;
+        self.valid = true;
 
         let root = tree.root_node();
         let mut cursor = root.walk();
 
         // Find all fenced_code_block nodes
-        self.visit_node(&mut cursor, source, catalog);
+        self.visit_node(&mut cursor, &source, catalog);
         // Tree traversal is document-ordered today, but lookup relies on this
         // invariant and plugin grammars may produce different node layouts.
         self.blocks.sort_by_key(|block| block.line_start);
@@ -75,7 +148,7 @@ impl CodeBlockCache {
     fn visit_node(
         &mut self,
         cursor: &mut tree_sitter::TreeCursor,
-        source: &str,
+        source: &BlockSource<'_>,
         catalog: &LanguageCatalog,
     ) {
         let node = cursor.node();
@@ -100,11 +173,11 @@ impl CodeBlockCache {
     fn process_code_block(
         &mut self,
         node: tree_sitter::Node,
-        source: &str,
+        source: &BlockSource<'_>,
         catalog: &LanguageCatalog,
     ) {
-        let mut info_string: Option<&str> = None;
-        let mut code_content: Option<&str> = None;
+        let mut info_string: Option<Cow<'_, str>> = None;
+        let mut code_content: Option<Cow<'_, str>> = None;
         let mut code_start_line: Option<usize> = None;
 
         // Iterate through children to find info_string and code_fence_content
@@ -114,13 +187,10 @@ impl CodeBlockCache {
                 let child = child_cursor.node();
                 match child.kind() {
                     "info_string" => {
-                        // Extract the language identifier
-                        // info_string may contain "language" child or just text
-                        let text = &source[child.byte_range()];
-                        info_string = Some(text.trim());
+                        info_string = Some(source.slice(child.byte_range()));
                     }
                     "code_fence_content" => {
-                        code_content = Some(&source[child.byte_range()]);
+                        code_content = Some(source.slice(child.byte_range()));
                         code_start_line = Some(child.start_position().row);
                     }
                     _ => {}
@@ -147,7 +217,12 @@ impl CodeBlockCache {
         // (e.g. "rust {.line-numbers}", "python title=foo"). The language is the
         // first whitespace/comma-delimited token; using the whole string would
         // fail to match and leave the block unhighlighted.
-        let lang_token = info.split([' ', '\t', ',']).next().unwrap_or("").trim();
+        let lang_token = info
+            .trim()
+            .split([' ', '\t', ','])
+            .next()
+            .unwrap_or("")
+            .trim();
 
         // Try to get a language from the info string
         let Some(language) = catalog.detect_from_info_string(lang_token) else {
@@ -157,16 +232,25 @@ impl CodeBlockCache {
             return;
         };
 
-        // Create a temporary highlighter for this language
-        let Ok(mut highlighter) = SyntaxHighlighter::from_definition(language.id(), syntax) else {
-            return;
-        };
+        // Reuse cached highlighter (Parser + compiled Query) for this language
+        let language_id = language.id();
+        if !self.highlighters.contains_key(language_id) {
+            let Ok(highlighter) = SyntaxHighlighter::from_definition(language_id, syntax) else {
+                return;
+            };
+            self.highlighters
+                .insert(language_id.to_string(), highlighter);
+        }
+        let highlighter = self
+            .highlighters
+            .get_mut(language_id)
+            .expect("code block highlighter was just inserted");
 
         // Parse the code content
-        highlighter.parse(code);
+        highlighter.parse(&code);
 
         // Get highlights for all lines
-        let highlights = highlighter.highlights_for_all_lines(code);
+        let highlights = highlighter.highlights_for_all_lines(&code);
 
         // Calculate line range
         let line_count = code.lines().count();
@@ -175,7 +259,7 @@ impl CodeBlockCache {
         self.blocks.push(CodeBlock {
             line_start: start_line,
             line_end,
-            language_id: language.id().to_string(),
+            language_id: language_id.to_string(),
             highlights,
         });
     }
@@ -401,5 +485,56 @@ some code
 
         // Empty code block should be skipped
         assert_eq!(cache.blocks.len(), 0);
+    }
+
+    #[test]
+    fn test_rope_update_matches_str_and_reuses_highlighters_across_invalidate() {
+        let source = r#"# Multiple Rust blocks
+
+```rust
+let a = 1;
+```
+
+```rust
+fn second() -> usize { 42 }
+```
+"#;
+        let catalog = LanguageCatalog::built_in();
+        let tree = parse_markdown(source);
+        let rope = Rope::from_str(source);
+
+        let str_cache = cache_for(source, &catalog);
+        let mut rope_cache = CodeBlockCache::new();
+        rope_cache.update_from_tree_rope(&tree, &rope, 1, &catalog);
+
+        assert!(rope_cache.is_valid());
+        assert_eq!(rope_cache.blocks.len(), 2);
+        assert_eq!(
+            rope_cache.highlighters.len(),
+            1,
+            "two Rust blocks must reuse one compiled highlighter"
+        );
+        assert_eq!(
+            rope_cache.highlights_for_line(3),
+            str_cache.highlights_for_line(3)
+        );
+        assert_eq!(
+            rope_cache.highlights_for_line(7),
+            str_cache.highlights_for_line(7)
+        );
+
+        rope_cache.invalidate();
+        assert!(!rope_cache.is_valid());
+        assert!(rope_cache.blocks.is_empty());
+        assert_eq!(
+            rope_cache.highlighters.len(),
+            1,
+            "invalidate() must keep compiled highlighters warm for the next rebuild"
+        );
+
+        rope_cache.update_from_tree_rope(&tree, &rope, 2, &catalog);
+        assert!(rope_cache.is_valid());
+        assert_eq!(rope_cache.blocks.len(), 2);
+        assert_eq!(rope_cache.highlighters.len(), 1);
     }
 }

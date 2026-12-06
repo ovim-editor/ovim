@@ -13,8 +13,10 @@
 
 use crate::language_catalog::LanguageCatalog;
 
-use super::highlighter::SyntaxHighlighter;
+use super::highlighter::{rope_byte_slice_cow, RopeTextProvider, SyntaxHighlighter};
 use super::theme::HighlightGroup;
+use ropey::Rope;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 use streaming_iterator::StreamingIterator;
@@ -33,15 +35,45 @@ struct InjectedRegion {
 }
 
 /// Cache of embedded-language injection highlights for a single buffer.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct InjectionCache {
     regions: Vec<InjectedRegion>,
     version: u64,
+    /// Whether `regions` reflects the latest document state (false after
+    /// `invalidate()`, while keeping `highlighters` warm across edits).
+    valid: bool,
+    /// Cached per-language highlighters (Tree-sitter Parser + compiled Query)
+    /// persisted across rebuilds so editing an Astro/embedded-language file
+    /// does not recompile injected highlight queries on every edit.
+    highlighters: HashMap<String, SyntaxHighlighter>,
+}
+
+impl std::fmt::Debug for InjectionCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InjectionCache")
+            .field("regions", &self.regions)
+            .field("version", &self.version)
+            .field("valid", &self.valid)
+            .field("cached_languages", &self.highlighters.len())
+            .finish()
+    }
 }
 
 impl InjectionCache {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Clears stale injected regions after a buffer edit while keeping
+    /// compiled per-language highlighters warm for the next rebuild.
+    pub fn invalidate(&mut self) {
+        self.regions.clear();
+        self.valid = false;
+    }
+
+    /// Returns whether this cache holds up-to-date injection highlights.
+    pub fn is_valid(&self) -> bool {
+        self.valid
     }
 
     /// Rebuilds the cache from the host tree by running `injection_query`
@@ -56,6 +88,26 @@ impl InjectionCache {
         catalog: &LanguageCatalog,
     ) {
         self.update_from_tree_in_line_range(tree, source, injection_query, version, catalog, None);
+    }
+
+    /// Rope-aware analogue of [`Self::update_from_tree`]. Queries the host
+    /// tree directly over the rope and slices only each captured region.
+    pub fn update_from_tree_rope(
+        &mut self,
+        tree: &Tree,
+        rope: &Rope,
+        injection_query: &Query,
+        version: u64,
+        catalog: &LanguageCatalog,
+    ) {
+        self.update_from_tree_in_line_range_rope(
+            tree,
+            rope,
+            injection_query,
+            version,
+            catalog,
+            None,
+        );
     }
 
     /// Rebuilds injections that intersect a viewport. This keeps the
@@ -80,6 +132,26 @@ impl InjectionCache {
         );
     }
 
+    /// Rope-aware analogue of [`Self::update_from_tree_for_line_range`].
+    pub fn update_from_tree_for_line_range_rope(
+        &mut self,
+        tree: &Tree,
+        rope: &Rope,
+        injection_query: &Query,
+        version: u64,
+        catalog: &LanguageCatalog,
+        line_range: Range<usize>,
+    ) {
+        self.update_from_tree_in_line_range_rope(
+            tree,
+            rope,
+            injection_query,
+            version,
+            catalog,
+            Some(line_range),
+        );
+    }
+
     fn update_from_tree_in_line_range(
         &mut self,
         tree: &Tree,
@@ -89,8 +161,59 @@ impl InjectionCache {
         catalog: &LanguageCatalog,
         line_range: Option<Range<usize>>,
     ) {
+        self.update_from_provider(
+            tree,
+            source.as_bytes(),
+            |range| {
+                let end = range.end.min(source.len());
+                let start = range.start.min(end);
+                Cow::Borrowed(&source[start..end])
+            },
+            injection_query,
+            version,
+            catalog,
+            line_range,
+        );
+    }
+
+    fn update_from_tree_in_line_range_rope(
+        &mut self,
+        tree: &Tree,
+        rope: &Rope,
+        injection_query: &Query,
+        version: u64,
+        catalog: &LanguageCatalog,
+        line_range: Option<Range<usize>>,
+    ) {
+        self.update_from_provider(
+            tree,
+            RopeTextProvider { rope },
+            |range| rope_byte_slice_cow(rope, range),
+            injection_query,
+            version,
+            catalog,
+            line_range,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_from_provider<'a, I, P, F>(
+        &mut self,
+        tree: &Tree,
+        text_provider: P,
+        slice_bytes: F,
+        injection_query: &Query,
+        version: u64,
+        catalog: &LanguageCatalog,
+        line_range: Option<Range<usize>>,
+    ) where
+        I: AsRef<[u8]>,
+        P: tree_sitter::TextProvider<I>,
+        F: Fn(Range<usize>) -> Cow<'a, str>,
+    {
         self.regions.clear();
         self.version = version;
+        self.valid = true;
 
         let mut cursor = QueryCursor::new();
         if let Some(lines) = line_range {
@@ -104,11 +227,7 @@ impl InjectionCache {
                 },
             );
         }
-        let mut matches = cursor.matches(injection_query, tree.root_node(), source.as_bytes());
-        // Compiling a tree-sitter highlight query is expensive. Astro files can
-        // contain hundreds of interpolation captures, but usually only two
-        // injected languages, so reuse one parser/query pair per language.
-        let mut highlighters: HashMap<String, SyntaxHighlighter> = HashMap::new();
+        let mut matches = cursor.matches(injection_query, tree.root_node(), text_provider);
 
         while let Some(m) = matches.next() {
             let language_name = injection_query
@@ -132,24 +251,26 @@ impl InjectionCache {
                 if byte_range.is_empty() {
                     continue;
                 }
-                let content = &source[byte_range];
+                let content = slice_bytes(byte_range);
                 if content.trim().is_empty() {
                     continue;
                 }
 
-                let language_id = language.id().to_string();
-                if !highlighters.contains_key(&language_id) {
-                    let Ok(highlighter) = SyntaxHighlighter::from_definition(language.id(), syntax)
+                let language_id = language.id();
+                if !self.highlighters.contains_key(language_id) {
+                    let Ok(highlighter) = SyntaxHighlighter::from_definition(language_id, syntax)
                     else {
                         continue;
                     };
-                    highlighters.insert(language_id.clone(), highlighter);
+                    self.highlighters
+                        .insert(language_id.to_string(), highlighter);
                 }
-                let highlighter = highlighters
-                    .get_mut(&language_id)
+                let highlighter = self
+                    .highlighters
+                    .get_mut(language_id)
                     .expect("injected highlighter was just inserted");
-                highlighter.parse(content);
-                let local_highlights = highlighter.highlights_for_all_lines(content);
+                highlighter.parse(&content);
+                let local_highlights = highlighter.highlights_for_all_lines(&content);
                 if local_highlights.is_empty() {
                     continue;
                 }
@@ -329,5 +450,54 @@ mod tests {
         assert_eq!(cache.regions.len(), 1001);
         assert!(cache.highlights_for_line(1).is_some());
         assert!(cache.highlights_for_line(502).is_some());
+    }
+
+    #[test]
+    fn rope_update_matches_str_and_keeps_highlighters_across_invalidate() {
+        let source = "---\nconst title = \"Hello\";\n---\n<script>\nconst x = 1;\n</script>\n";
+        let ts_language = LanguageRegistry::get_tree_sitter_language(Language::Astro);
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&ts_language).unwrap();
+        let tree = parser.parse(source, None).unwrap();
+        let query = Query::new(
+            &ts_language,
+            LanguageRegistry::get_injection_query(Language::Astro).unwrap(),
+        )
+        .unwrap();
+        let catalog = LanguageCatalog::built_in();
+        let rope = Rope::from_str(source);
+
+        let str_cache = injection_cache_for(source);
+        let mut rope_cache = InjectionCache::new();
+        rope_cache.update_from_tree_rope(&tree, &rope, &query, 1, &catalog);
+
+        assert!(rope_cache.is_valid());
+        assert_eq!(
+            rope_cache.highlights_for_line(1),
+            str_cache.highlights_for_line(1)
+        );
+        assert_eq!(
+            rope_cache.highlights_for_line(4),
+            str_cache.highlights_for_line(4)
+        );
+        let cached_langs = rope_cache.highlighters.len();
+        assert!(cached_langs >= 1);
+
+        rope_cache.invalidate();
+        assert!(!rope_cache.is_valid());
+        assert!(rope_cache.regions.is_empty());
+        assert_eq!(
+            rope_cache.highlighters.len(),
+            cached_langs,
+            "invalidate() must retain compiled embedded highlighters"
+        );
+
+        rope_cache.update_from_tree_for_line_range_rope(&tree, &rope, &query, 2, &catalog, 3..6);
+        assert!(rope_cache.is_valid());
+        assert!(rope_cache.highlights_for_line(1).is_none());
+        assert_eq!(
+            rope_cache.highlights_for_line(4),
+            str_cache.highlights_for_line(4)
+        );
     }
 }

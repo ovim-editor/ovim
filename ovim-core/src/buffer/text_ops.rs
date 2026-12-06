@@ -77,8 +77,12 @@ impl Buffer {
         self.pending_rehighlight = true;
         // Invalidate code block cache so stale byte offsets don't override
         // the fresh tree-sitter highlights that viewport rehighlight provides
-        self.code_block_cache = None;
-        self.injection_cache = None;
+        if let Some(cache) = &mut self.code_block_cache {
+            cache.invalidate();
+        }
+        if let Some(cache) = &mut self.injection_cache {
+            cache.invalidate();
+        }
 
         // Publish to edit_log so decoration projection sees this edit
         // immediately, regardless of whether a `record()` / stateful session
@@ -256,8 +260,12 @@ impl Buffer {
         self.version += 1;
         self.highlight_version = self.highlight_version.wrapping_add(1);
         self.pending_rehighlight = true;
-        self.code_block_cache = None;
-        self.injection_cache = None;
+        if let Some(cache) = &mut self.code_block_cache {
+            cache.invalidate();
+        }
+        if let Some(cache) = &mut self.injection_cache {
+            cache.invalidate();
+        }
 
         // Publish to edit_log so decoration projection sees this edit
         // immediately, regardless of whether a recording session is active.
@@ -334,8 +342,12 @@ impl Buffer {
         self.version += 1;
         self.highlight_version = self.highlight_version.wrapping_add(1);
         self.pending_rehighlight = true;
-        self.code_block_cache = None;
-        self.injection_cache = None;
+        if let Some(cache) = &mut self.code_block_cache {
+            cache.invalidate();
+        }
+        if let Some(cache) = &mut self.injection_cache {
+            cache.invalidate();
+        }
 
         // Publish to edit_log so decoration projection sees this edit
         // immediately, regardless of whether a recording session is active.

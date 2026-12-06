@@ -7,8 +7,6 @@ use ratatui::{
     backend::CrosstermBackend,
     layout::Rect,
     style::{Color, Modifier, Style},
-    text::{Line, Span},
-    widgets::Paragraph,
     Frame, Terminal as RatatuiTerminal,
 };
 use std::io;
@@ -694,7 +692,8 @@ fn render_window_tree(
     }
 }
 
-/// Renders a separator line between split windows
+/// Renders a separator line between split windows directly into the frame
+/// buffer without per-frame heap allocations.
 fn render_separator(frame: &mut Frame, area: Rect, direction: SplitDirection) {
     let sep_char = match direction {
         SplitDirection::Horizontal => '─',
@@ -705,19 +704,24 @@ fn render_separator(frame: &mut Frame, area: Rect, direction: SplitDirection) {
         .fg(Color::DarkGray)
         .add_modifier(Modifier::DIM);
 
+    let buf = frame.buffer_mut();
+    let bounded = area.intersection(buf.area);
     match direction {
         SplitDirection::Horizontal => {
-            let line_text = sep_char.to_string().repeat(area.width as usize);
-            let line = Line::from(Span::styled(line_text, sep_style));
-            let paragraph = Paragraph::new(vec![line]);
-            frame.render_widget(paragraph, area);
+            if bounded.height > 0 {
+                let y = bounded.y;
+                for x in bounded.x..bounded.right() {
+                    buf[(x, y)].set_char(sep_char).set_style(sep_style);
+                }
+            }
         }
         SplitDirection::Vertical => {
-            let lines: Vec<Line> = (0..area.height)
-                .map(|_| Line::from(Span::styled(sep_char.to_string(), sep_style)))
-                .collect();
-            let paragraph = Paragraph::new(lines);
-            frame.render_widget(paragraph, area);
+            if bounded.width > 0 {
+                let x = bounded.x;
+                for y in bounded.y..bounded.bottom() {
+                    buf[(x, y)].set_char(sep_char).set_style(sep_style);
+                }
+            }
         }
     }
 }
