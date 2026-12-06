@@ -517,7 +517,8 @@ fn test_equal_motion() {
     test.keys("j").keys("=j"); // Auto-indent current and next
 
     assert_eq!(test.buffer_content(), "{\n    line1\n    line2\n}\n");
-    test.assert_cursor(2, 4);
+    // Vim leaves the cursor on the first line of the `=j` range, like `>j`.
+    test.assert_cursor(1, 4);
 }
 
 #[test]

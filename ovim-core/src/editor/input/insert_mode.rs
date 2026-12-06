@@ -930,7 +930,11 @@ mod tests {
         // Simulate a no-op change operator (e.g., C at EOL) entering insert mode,
         // then immediate <Esc> (no delete edits + no insert edits).
         editor.set_pending_change_repeat(PendingChangeRepeat {
-            delete_action: RepeatAction::DeleteToEndOfLine,
+            delete_action: RepeatAction::OperatorMotion {
+                operator: crate::editor::Operator::Change,
+                motion: crate::motion_range::Motion::LineEnd,
+                count: 1,
+            },
             linewise: false,
             delete_token: None,
         });

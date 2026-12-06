@@ -64,7 +64,10 @@ impl Motion {
         })
     }
 
-    fn reach(self, editor: &Editor) -> Reach {
+    fn reach(self, editor: &Editor, cw_word_end: bool) -> Reach {
+        if cw_word_end {
+            return Reach::Inclusive;
+        }
         match self {
             Self::Down
             | Self::Up
@@ -91,30 +94,42 @@ impl Motion {
 
     /// Moves the cursor to the target of the motion; `false` when the motion
     /// fails (vim then cancels the operator).
-    fn apply(self, editor: &mut Editor, count: usize) -> bool {
+    fn apply(self, editor: &mut Editor, count: usize, cw_word_end: bool) -> bool {
         let before = editor.cursor_position();
         match self {
             Self::Left => {
                 let col = before.col.0.saturating_sub(count);
                 editor.buffer_mut().cursor_mut().set_col(GraphemeCol(col));
-                return col != before.col.0;
+                return true;
             }
             Self::Right => {
                 // Past the last character: an operator may take it.
                 let len = editor.buffer().line_index(before.line).grapheme_count();
                 let col = (before.col.0 + count).min(len);
                 editor.buffer_mut().cursor_mut().set_col(GraphemeCol(col));
-                return col != before.col.0;
+                return true;
             }
-            Self::Down | Self::Up => {
+            Self::Down => {
+                let steps = editor.down_count_over_folds(count);
                 let last = editor.buffer().line_count().saturating_sub(1);
-                let line = if matches!(self, Self::Down) {
-                    (before.line + count).min(last)
-                } else {
-                    before.line.saturating_sub(count)
-                };
+                let line = (before.line + steps).min(last);
                 editor.buffer_mut().cursor_mut().set_line(line);
                 return line != before.line;
+            }
+            Self::Up => {
+                let line = before.line.saturating_sub(count);
+                editor.buffer_mut().cursor_mut().set_line(line);
+                return line != before.line;
+            }
+            Self::WordForward { big } if cw_word_end => {
+                // Vim `:help cw`: on a non-blank, `cw`/`cW` changes to the end
+                // of the current word (inclusive) instead of eating trailing spaces.
+                let buf = editor.buffer_mut();
+                if big {
+                    Motions::word_end_forward_big_prefer_current(buf, count);
+                } else {
+                    Motions::word_end_forward_prefer_current(buf, count);
+                }
             }
             Self::WordForward { big } => {
                 // With an operator the last word stops at the end of its line, unless
@@ -215,11 +230,12 @@ impl Motion {
             }
         }
         // These fail (vim beeps) when there is nowhere to go: no word before the
-        // first one, no line after the last.
+        // first one, no line after the last. `WordEnd` is inclusive and still
+        // takes the character under the cursor at EOF (or enters Insert on `ce`
+        // at an empty line), so it does not fail in place.
         let fails_in_place = matches!(
             self,
             Self::WordBackward { .. }
-                | Self::WordEnd { .. }
                 | Self::WordEndBackward { .. }
                 | Self::ParagraphBackward
                 | Self::SentenceBackward
@@ -239,9 +255,32 @@ pub(super) fn apply_motion_operator(
     count: usize,
 ) -> Result<()> {
     let start = editor.cursor_position();
-    let moved = motion.apply(editor, count);
+
+    // Vim: `dl`/`d$`/`cl`/`c$`/`D`/`C` on a closed fold header cover the whole fold.
+    if count == 1
+        && matches!(motion, Motion::Right | Motion::LineEnd)
+        && matches!(operator, Operator::Delete | Operator::Change)
+    {
+        if let Some((fold_start, fold_end)) = editor.closed_fold_at_cursor() {
+            editor.clear_count();
+            apply_lines(editor, operator, fold_start, fold_end, start)?;
+            let lines = fold_end - fold_start + 1;
+            if operator == Operator::Delete {
+                editor.set_repeat_action(RepeatAction::DeleteLines { count: lines });
+            } else if let Some(pending) = editor.editing.pending_change_repeat.as_mut() {
+                pending.delete_action = RepeatAction::DeleteLines { count: lines };
+                pending.linewise = true;
+            }
+            return Ok(());
+        }
+    }
+
+    let cw_word_end = operator == Operator::Change
+        && matches!(motion, Motion::WordForward { .. })
+        && !editor.buffer().cursor_on_blank();
+    let moved = motion.apply(editor, count, cw_word_end);
     // After the motion: where a `}` ended decides whether it is inclusive.
-    let reach = motion.reach(editor);
+    let reach = motion.reach(editor, cw_word_end);
     let target = editor.cursor_position();
     editor
         .buffer_mut()
@@ -284,6 +323,14 @@ pub(super) fn apply_motion_operator(
                 ));
             }
         }
+        // Case and shift operators always update `.` even when the current text
+        // already matches (e.g. `gUw` on uppercase text followed by `w.`).
+        Operator::Lowercase
+        | Operator::Uppercase
+        | Operator::ToggleCase
+        | Operator::Indent
+        | Operator::Dedent
+        | Operator::AutoIndent => editor.set_repeat_action(repeat),
         _ if editor.buffer().version() != version => editor.set_repeat_action(repeat),
         _ => {}
     }

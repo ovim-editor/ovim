@@ -307,3 +307,156 @@ fn counted_prev_tab_switches_multiple_tabs() {
     test.keys("2gT");
     assert_eq!(test.editor.current_tab_index(), 1);
 }
+
+#[test]
+fn unified_operator_motion_and_repeat_parity() {
+    // Verified against `nvim --clean --noplugin` via `tools/nvim_parity.py`.
+    assert_matches_nvim(&[
+        // Delete motions + `.` repeat
+        (A, "dw.", "three four five\nsecond (a, b) line\nthird\n", (0, 0)),
+        (A, "d2w.", "five\nsecond (a, b) line\nthird\n", (0, 0)),
+        (A, "dW.", "three four five\nsecond (a, b) line\nthird\n", (0, 0)),
+        (A, "de.", " three four five\nsecond (a, b) line\nthird\n", (0, 0)),
+        (A, "dE.", " three four five\nsecond (a, b) line\nthird\n", (0, 0)),
+        (A, "wwdb.", "three four five\nsecond (a, b) line\nthird\n", (0, 0)),
+        (A, "wwdB.", "three four five\nsecond (a, b) line\nthird\n", (0, 0)),
+        (A, "w$dh.", "one two three four fe\nsecond (a, b) line\nthird\n", (0, 20)),
+        (A, "dl.", "e two three four five\nsecond (a, b) line\nthird\n", (0, 0)),
+        (A, "d3l.", "o three four five\nsecond (a, b) line\nthird\n", (0, 0)),
+        (A, "wd0.", "two three four five\nsecond (a, b) line\nthird\n", (0, 0)),
+        (A, "wd^", "two three four five\nsecond (a, b) line\nthird\n", (0, 0)),
+        (
+            B,
+            "jwwd^.",
+            "fn main() {\n    x = foo(bar, \"baz qux\");\n    if x { y(); }\n}\n\nlast paragraph here.\nSecond sentence.  Third one? Yes.\n",
+            (1, 4),
+        ),
+        (A, "wd$.", "one\nsecond (a, b) line\nthird\n", (0, 2)),
+        (A, "wD.", "one\nsecond (a, b) line\nthird\n", (0, 2)),
+        (A, "dj.", "third\n", (0, 0)),
+        (A, "Gdk.", "one two three four five\n", (0, 0)),
+        (B, "d}.", "\n", (0, 0)),
+        (B, "Gd{.", "Second sentence.  Third one? Yes.\n", (0, 0)),
+        // Edge cases: EOF / empty line / column 0
+        (D, "Gde", "a\nb\nc\nd\ne\nf\ng\nh\ni\n\n", (9, 0)),
+        (D, "GceX<Esc>", "a\nb\nc\nd\ne\nf\ng\nh\ni\nX\n", (9, 0)),
+        (
+            C,
+            "jdl",
+            "alpha\n\n\nbeta gamma\n\tdelta  epsilon\nzeta-eta_theta 12 0x1f -7\n",
+            (1, 0),
+        ),
+        (
+            C,
+            "jclX<Esc>",
+            "alpha\nX\n\nbeta gamma\n\tdelta  epsilon\nzeta-eta_theta 12 0x1f -7\n",
+            (1, 0),
+        ),
+        (A, "dh", "one two three four five\nsecond (a, b) line\nthird\n", (0, 0)),
+        (A, "chX<Esc>", "Xone two three four five\nsecond (a, b) line\nthird\n", (0, 0)),
+        (A, "d0", "one two three four five\nsecond (a, b) line\nthird\n", (0, 0)),
+        (A, "c0X<Esc>", "Xone two three four five\nsecond (a, b) line\nthird\n", (0, 0)),
+        (A, "d^", "one two three four five\nsecond (a, b) line\nthird\n", (0, 0)),
+        (A, "c^X<Esc>", "Xone two three four five\nsecond (a, b) line\nthird\n", (0, 0)),
+        // Change motions + `.` repeat
+        (A, "cwX<Esc>w.", "X X three four five\nsecond (a, b) line\nthird\n", (0, 2)),
+        (A, "c2wX<Esc>j.", "X three four five\nXa, b) line\nthird\n", (1, 0)),
+        (A, "cWX<Esc>w.", "X X three four five\nsecond (a, b) line\nthird\n", (0, 2)),
+        (A, "ceX<Esc>w.", "X X three four five\nsecond (a, b) line\nthird\n", (0, 2)),
+        (A, "cEX<Esc>w.", "X X three four five\nsecond (a, b) line\nthird\n", (0, 2)),
+        (A, "wwcbX<Esc>w.", "one Xfour five\nsecond (a, b) line\nthird\n", (0, 4)),
+        (A, "wwcBX<Esc>w.", "one Xfour five\nsecond (a, b) line\nthird\n", (0, 4)),
+        (A, "clX<Esc>l.", "XXe two three four five\nsecond (a, b) line\nthird\n", (0, 1)),
+        (A, "wchX<Esc>w.", "oneXtwoXthree four five\nsecond (a, b) line\nthird\n", (0, 7)),
+        (A, "wc0X<Esc>jww.", "Xtwo three four five\nXa, b) line\nthird\n", (1, 0)),
+        (
+            B,
+            "jwwc^X<Esc>jw.",
+            "fn main() {\n    Xx = foo(bar, \"baz qux\");\n    Xx { y(); }\n}\n\nlast paragraph here.\nSecond sentence.  Third one? Yes.\n",
+            (2, 4),
+        ),
+        (A, "wc$X<Esc>j.", "one X\nsecoX\nthird\n", (1, 4)),
+        (A, "wCX<Esc>j.", "one X\nsecoX\nthird\n", (1, 4)),
+        (D, "cjX<Esc>j.", "X\nX\ne\nf\ng\nh\ni\nj\n", (1, 0)),
+        (D, "GckX<Esc>k.", "a\nb\nc\nd\ne\nf\nX\nX\n", (6, 0)),
+        (
+            C,
+            "4j0cwX<Esc>",
+            "alpha\n\n\nbeta gamma\nXdelta  epsilon\nzeta-eta_theta 12 0x1f -7\n",
+            (4, 0),
+        ),
+        // Yank motions (cursor placement + register contents via p/P)
+        (A, "ywP", "one one two three four five\nsecond (a, b) line\nthird\n", (0, 3)),
+        (A, "yWP", "one one two three four five\nsecond (a, b) line\nthird\n", (0, 3)),
+        (A, "yeP", "oneone two three four five\nsecond (a, b) line\nthird\n", (0, 2)),
+        (A, "wwybP", "one two two three four five\nsecond (a, b) line\nthird\n", (0, 7)),
+        (A, "y$p", "oone two three four fivene two three four five\nsecond (a, b) line\nthird\n", (0, 23)),
+        (
+            A,
+            "yjP",
+            "one two three four five\nsecond (a, b) line\none two three four five\nsecond (a, b) line\nthird\n",
+            (0, 0),
+        ),
+        (
+            A,
+            "jykP",
+            "one two three four five\nsecond (a, b) line\none two three four five\nsecond (a, b) line\nthird\n",
+            (0, 0),
+        ),
+        (
+            B,
+            "y}GP",
+            "fn main() {\n    let x = foo(bar, \"baz qux\");\n    if x { y(); }\n}\n\nlast paragraph here.\nfn main() {\n    let x = foo(bar, \"baz qux\");\n    if x { y(); }\n}\nSecond sentence.  Third one? Yes.\n",
+            (6, 0),
+        ),
+        (
+            B,
+            "Gy{ggP",
+            "\nlast paragraph here.\nfn main() {\n    let x = foo(bar, \"baz qux\");\n    if x { y(); }\n}\n\nlast paragraph here.\nSecond sentence.  Third one? Yes.\n",
+            (0, 0),
+        ),
+        // Case operators + `.` repeat (including no-op updates)
+        (A, "gUw.", "ONE two three four five\nsecond (a, b) line\nthird\n", (0, 0)),
+        (A, "gUww.", "ONE TWO three four five\nsecond (a, b) line\nthird\n", (0, 4)),
+        (A, "gUew.", "ONE TWO three four five\nsecond (a, b) line\nthird\n", (0, 4)),
+        (A, "gU$j.", "ONE TWO THREE FOUR FIVE\nSECOND (A, B) LINE\nthird\n", (1, 0)),
+        (A, "g~wj.", "ONE two three four five\nSECOND (a, b) line\nthird\n", (1, 0)),
+        (A, "g~ej.", "ONE two three four five\nSECOND (a, b) line\nthird\n", (1, 0)),
+        (A, "g~$j.", "ONE TWO THREE FOUR FIVE\nSECOND (A, B) LINE\nthird\n", (1, 0)),
+        (A, "gUwgUww.", "ONE TWO three four five\nsecond (a, b) line\nthird\n", (0, 4)),
+        (A, "gU$0guww.", "one two THREE FOUR FIVE\nsecond (a, b) line\nthird\n", (0, 4)),
+        (A, "gU$0guew.", "one two THREE FOUR FIVE\nsecond (a, b) line\nthird\n", (0, 4)),
+        (A, "gU$0jgu$k.", "one two three four five\nsecond (a, b) line\nthird\n", (0, 0)),
+        // Indent / dedent / auto-indent motions + `.` repeat
+        (
+            B,
+            ">j.",
+            "        fn main() {\n            let x = foo(bar, \"baz qux\");\n    if x { y(); }\n}\n\nlast paragraph here.\nSecond sentence.  Third one? Yes.\n",
+            (0, 8),
+        ),
+        (
+            B,
+            "jj>k.",
+            "    fn main() {\n            let x = foo(bar, \"baz qux\");\n        if x { y(); }\n}\n\nlast paragraph here.\nSecond sentence.  Third one? Yes.\n",
+            (0, 4),
+        ),
+        (
+            B,
+            "j>j<k.",
+            "fn main() {\n    let x = foo(bar, \"baz qux\");\n        if x { y(); }\n}\n\nlast paragraph here.\nSecond sentence.  Third one? Yes.\n",
+            (0, 0),
+        ),
+        (
+            B,
+            "j=j.",
+            "fn main() {\n    let x = foo(bar, \"baz qux\");\n    if x { y(); }\n}\n\nlast paragraph here.\nSecond sentence.  Third one? Yes.\n",
+            (1, 4),
+        ),
+        (
+            B,
+            "jj=k.",
+            "fn main() {\n    let x = foo(bar, \"baz qux\");\n    if x { y(); }\n}\n\nlast paragraph here.\nSecond sentence.  Third one? Yes.\n",
+            (0, 0),
+        ),
+    ]);
+}

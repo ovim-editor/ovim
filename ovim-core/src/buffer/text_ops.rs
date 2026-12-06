@@ -1193,7 +1193,7 @@ impl Buffer {
     /// Whether the character under the cursor is whitespace (or there is no
     /// character there — past end of line / empty line). Used to pick the
     /// `cw`/`cW` change semantics.
-    fn cursor_on_blank(&self) -> bool {
+    pub(crate) fn cursor_on_blank(&self) -> bool {
         let col = self.cursor_char_col().0;
         self.line_text(self.cursor().line())
             .and_then(|line| line.chars().nth(col))

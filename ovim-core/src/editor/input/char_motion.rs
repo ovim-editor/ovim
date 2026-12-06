@@ -330,6 +330,7 @@ pub(super) fn apply_charwise_operator(
                 let d = buf.delete_range(start_line, start_char_col, end_line, end_char_col);
                 buf.cursor_mut()
                     .set_position(start_line, GraphemeCol(start_col));
+                buf.validate_cursor_position();
                 d
             });
             let cursor_after = editor.cursor_position();
@@ -345,6 +346,7 @@ pub(super) fn apply_charwise_operator(
             }
         }
         Operator::Change => {
+            let register = editor.pending_register();
             let (deleted, edits) = editor.buffer_mut().record(|buf| {
                 let d = buf.delete_range(start_line, start_char_col, end_line, end_char_col);
                 buf.cursor_mut()
@@ -362,6 +364,10 @@ pub(super) fn apply_charwise_operator(
                 None
             };
 
+            editor
+                .buffer_mut()
+                .change_manager_mut()
+                .last_repeat_register = register;
             editor.set_pending_change_repeat(PendingChangeRepeat {
                 delete_action: repeat.unwrap_or_else(unrepeatable_delete),
                 linewise: false,
@@ -407,11 +413,13 @@ pub(super) fn apply_linewise_operator(
 
     match operator {
         Operator::Delete => {
-            editor
-                .buffer_mut()
-                .cursor_mut()
-                .set_position(start_line, GraphemeCol(0));
-            let deleted = editor.record_operation(|buf| buf.delete_lines(line_count), None);
+            let deleted = editor.record_operation(
+                |buf| {
+                    buf.cursor_mut().set_position(start_line, GraphemeCol(0));
+                    buf.delete_lines(line_count)
+                },
+                None,
+            );
             if !deleted.is_empty() {
                 editor.delete_to_register_with_type(deleted, RegisterType::Line);
             }

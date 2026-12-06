@@ -37,9 +37,8 @@ pub fn try_handle(editor: &mut Editor, key_event: KeyEvent) -> Result<bool> {
             delete_char_backward(editor)?;
             Ok(true)
         }
-        // D - delete to end of line
-        // `2D` and `2C` reach into the next line: `d2$` and `c2$`.
-        KeyCode::Char(key @ ('D' | 'C')) if editor.effective_count() > 1 => {
+        // D / C - delete or change to end of line (`2D` / `2C` reach into following lines)
+        KeyCode::Char(key @ ('D' | 'C')) => {
             let operator = if key == 'D' {
                 Operator::Delete
             } else {
@@ -47,15 +46,6 @@ pub fn try_handle(editor: &mut Editor, key_event: KeyEvent) -> Result<bool> {
             };
             let count = editor.effective_count();
             apply_motion_operator(editor, operator, Motion::LineEnd, count)?;
-            Ok(true)
-        }
-        KeyCode::Char('D') => {
-            delete_to_end_of_line(editor)?;
-            Ok(true)
-        }
-        // C - change to end of line
-        KeyCode::Char('C') => {
-            change_to_end_of_line(editor)?;
             Ok(true)
         }
         // s - substitute character(s)
@@ -172,45 +162,6 @@ fn delete_char_backward(editor: &mut Editor) -> Result<()> {
     }
     editor.clear_count();
     Ok(())
-}
-
-/// D - delete to end of line
-fn delete_to_end_of_line(editor: &mut Editor) -> Result<()> {
-    if editor.closed_fold_at_cursor().is_some() {
-        let lines = editor.linewise_count_over_folds(1);
-        let deleted = editor.record_operation(
-            |buf| buf.delete_lines(lines),
-            Some(RepeatAction::DeleteLines { count: lines }),
-        );
-        if !deleted.is_empty() {
-            editor.delete_to_register_with_type(deleted, RegisterType::Line);
-        }
-        editor.clear_count();
-        return Ok(());
-    }
-    let deleted = editor.record_operation(
-        |buf| buf.delete_to_end_of_line(),
-        Some(RepeatAction::DeleteToEndOfLine),
-    );
-    if !deleted.is_empty() {
-        editor.delete_to_register(deleted);
-    }
-    editor.clear_count();
-    Ok(())
-}
-
-/// C - change to end of line
-pub(super) fn change_to_end_of_line(editor: &mut Editor) -> Result<()> {
-    if editor.closed_fold_at_cursor().is_some() {
-        return substitute_line(editor);
-    }
-    super::operators::change_with(editor, RepeatAction::DeleteToEndOfLine, |buf| {
-        let line = buf.cursor().line();
-        let col = buf.cursor().col();
-        let deleted = buf.delete_to_end_of_line();
-        buf.cursor_mut().set_position(line, col);
-        deleted
-    })
 }
 
 /// s - substitute character(s) under cursor

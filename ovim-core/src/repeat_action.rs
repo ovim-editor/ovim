@@ -31,18 +31,12 @@ impl CaseTransform {
     }
 }
 
-/// What a `gu` / `gU` / `g~` operator covers; resolved from the cursor each time,
-/// so `.` applies the same motion at the new position.
+/// What a doubled `guu` / `gUU` / `g~~` operator covers; resolved from the cursor
+/// each time, so `.` applies to the same line count at the new position.
 #[derive(Clone, Copy, Debug)]
 pub enum CaseTarget {
-    /// `gUU` / `gUgU` / `3gUU`
+    /// `guu` / `gUU` / `g~~` / `3gUU`
     Lines { count: usize },
-    /// `gUw`
-    WordForward { count: usize },
-    /// `gUe`
-    WordEnd { count: usize },
-    /// `gU$`
-    ToEndOfLine,
 }
 
 /// The extent of a Visual selection relative to its start, so `.` can re-apply
@@ -146,47 +140,11 @@ pub enum RepeatAction {
     DeleteCharBackward { count: usize },
     /// dd — delete line(s)
     DeleteLines { count: usize },
-    /// D / d$ — delete to end of line
-    DeleteToEndOfLine,
-    /// dw — delete word forward
-    DeleteWordForward { count: usize },
-    /// cw delete phase — ce-like on a non-blank, dw-like on a blank
-    DeleteWordChange { count: usize },
-    /// cW delete phase — cE-like on a non-blank, dW-like on a blank
-    DeleteWordChangeBig { count: usize },
-    /// ce delete phase — like DeleteWordEnd but leaves the insert point un-clamped
-    ChangeWordEnd { count: usize },
-    /// cE delete phase — like DeleteWordEndBig but leaves the insert point un-clamped
-    ChangeWordEndBig { count: usize },
     /// cgn/cgN delete phase — delete the next/previous search match
     DeleteSearchMatch {
         search_pattern: String,
         search_forward: bool,
     },
-    /// db — delete word backward
-    DeleteWordBackward { count: usize },
-    /// de — delete to end of word (inclusive)
-    DeleteWordEnd { count: usize },
-    /// dB — delete WORD backward
-    DeleteWordBackwardBig { count: usize },
-    /// dE — delete to end of WORD (inclusive)
-    DeleteWordEndBig { count: usize },
-    /// dh — delete character left
-    DeleteCharLeft { count: usize },
-    /// d0 — delete to start of line
-    DeleteToStartOfLine,
-    /// d^ — delete to first non-blank
-    DeleteToFirstNonBlank,
-    /// dW — delete WORD forward
-    DeleteWordForwardBig { count: usize },
-    /// dj — delete current + count lines down
-    DeleteLineDown { count: usize },
-    /// dk — delete current + count lines up
-    DeleteLineUp { count: usize },
-    /// d} — delete to paragraph forward
-    DeleteParagraphForward { count: usize },
-    /// d{ — delete to paragraph backward
-    DeleteParagraphBackward { count: usize },
     /// dG — delete to last line (or target line)
     DeleteToLastLine { target_line: usize },
     /// dgg — delete to first line (or target line)
@@ -301,21 +259,6 @@ impl RepeatAction {
             | Self::DeleteCharForward { count: n }
             | Self::DeleteCharBackward { count: n }
             | Self::DeleteLines { count: n }
-            | Self::DeleteWordForward { count: n }
-            | Self::DeleteWordChange { count: n }
-            | Self::DeleteWordChangeBig { count: n }
-            | Self::ChangeWordEnd { count: n }
-            | Self::ChangeWordEndBig { count: n }
-            | Self::DeleteWordBackward { count: n }
-            | Self::DeleteWordEnd { count: n }
-            | Self::DeleteWordBackwardBig { count: n }
-            | Self::DeleteWordEndBig { count: n }
-            | Self::DeleteCharLeft { count: n }
-            | Self::DeleteWordForwardBig { count: n }
-            | Self::DeleteLineDown { count: n }
-            | Self::DeleteLineUp { count: n }
-            | Self::DeleteParagraphForward { count: n }
-            | Self::DeleteParagraphBackward { count: n }
             | Self::ReplaceChar { count: n, .. }
             | Self::PasteAfter { count: n, .. }
             | Self::PasteBefore { count: n, .. }
@@ -354,8 +297,6 @@ impl RepeatAction {
             Self::Change { linewise: true, .. }
             | Self::DeleteLines { .. }
             | Self::DeleteVisualLine { .. }
-            | Self::DeleteLineDown { .. }
-            | Self::DeleteLineUp { .. }
             | Self::DeleteToLastLine { .. }
             | Self::DeleteToFirstLine { .. }
             | Self::DeleteTextObject {
@@ -377,33 +318,10 @@ impl RepeatAction {
             }
             Self::Change { delete, .. } => return delete.deleted_register(edits, before),
             Self::DeleteVisualBlock { .. } | Self::VisualBlockInsert { .. } => RegisterType::Block,
-            Self::DeleteParagraphForward { .. } | Self::DeleteParagraphBackward { .. } => {
-                let starts_line =
-                    before.line_to_char(before.char_to_line(first.offset())) == first.offset();
-                if starts_line && first.text().ends_with('\n') {
-                    RegisterType::Line
-                } else {
-                    RegisterType::Character
-                }
-            }
             Self::DeleteCharMotion { .. }
             | Self::DeleteCharForward { .. }
             | Self::DeleteCharBackward { .. }
-            | Self::DeleteToEndOfLine
-            | Self::DeleteWordForward { .. }
-            | Self::DeleteWordChange { .. }
-            | Self::DeleteWordChangeBig { .. }
-            | Self::ChangeWordEnd { .. }
-            | Self::ChangeWordEndBig { .. }
             | Self::DeleteSearchMatch { .. }
-            | Self::DeleteWordBackward { .. }
-            | Self::DeleteWordEnd { .. }
-            | Self::DeleteWordBackwardBig { .. }
-            | Self::DeleteWordEndBig { .. }
-            | Self::DeleteCharLeft { .. }
-            | Self::DeleteToStartOfLine
-            | Self::DeleteToFirstNonBlank
-            | Self::DeleteWordForwardBig { .. }
             | Self::DeleteVisualChar { .. }
             | Self::DeleteTextObject { .. } => RegisterType::Character,
             _ => return None,
@@ -426,8 +344,8 @@ impl RepeatAction {
     }
 
     /// Whether the line motion behind this action has nowhere to go from the
-    /// cursor, so repeating it does nothing (`.` after `dj` or `2dd` on the
-    /// last line, after `dk` on the first).
+    /// cursor, so repeating it does nothing (e.g., `.` after `2dd` on the
+    /// last line).
     fn fails_at_cursor(&self, buffer: &Buffer) -> bool {
         let line = buffer.cursor().line();
         let on_last_line = line + 1 >= buffer.line_count();
@@ -439,8 +357,6 @@ impl RepeatAction {
             | Self::DedentLines {
                 line_count: lines, ..
             } => *lines > 1 && on_last_line,
-            Self::DeleteLineDown { .. } => on_last_line,
-            Self::DeleteLineUp { .. } => line == 0,
             Self::Change { delete, .. } => delete.fails_at_cursor(buffer),
             _ => false,
         }
@@ -534,24 +450,6 @@ impl RepeatAction {
             Self::DeleteLines { count } => {
                 buffer.delete_lines(*count);
             }
-            Self::DeleteToEndOfLine => {
-                buffer.delete_to_end_of_line();
-            }
-            Self::DeleteWordForward { count } => {
-                buffer.delete_word_forward(*count);
-            }
-            Self::DeleteWordChange { count } => {
-                buffer.change_word_forward(*count);
-            }
-            Self::DeleteWordChangeBig { count } => {
-                buffer.change_word_forward_big(*count);
-            }
-            Self::ChangeWordEnd { count } => {
-                buffer.change_word_end(*count);
-            }
-            Self::ChangeWordEndBig { count } => {
-                buffer.change_word_end_big(*count);
-            }
             Self::DeleteSearchMatch {
                 search_pattern,
                 search_forward,
@@ -585,42 +483,6 @@ impl RepeatAction {
                     buffer.delete_range(match_line, match_col, match_line, match_end_col);
                     buffer.set_cursor_char_col(match_line, match_col);
                 }
-            }
-            Self::DeleteWordBackward { count } => {
-                buffer.delete_word_backward(*count);
-            }
-            Self::DeleteWordEnd { count } => {
-                buffer.delete_word_end(*count);
-            }
-            Self::DeleteWordBackwardBig { count } => {
-                buffer.delete_word_backward_big(*count);
-            }
-            Self::DeleteWordEndBig { count } => {
-                buffer.delete_word_end_big(*count);
-            }
-            Self::DeleteCharLeft { count } => {
-                buffer.delete_char_left(*count);
-            }
-            Self::DeleteToStartOfLine => {
-                buffer.delete_to_start_of_line();
-            }
-            Self::DeleteToFirstNonBlank => {
-                buffer.delete_to_first_non_blank();
-            }
-            Self::DeleteWordForwardBig { count } => {
-                buffer.delete_word_forward_big(*count);
-            }
-            Self::DeleteLineDown { count } => {
-                buffer.delete_line_down(*count);
-            }
-            Self::DeleteLineUp { count } => {
-                buffer.delete_line_up(*count);
-            }
-            Self::DeleteParagraphForward { count } => {
-                buffer.delete_paragraph_forward(*count);
-            }
-            Self::DeleteParagraphBackward { count } => {
-                buffer.delete_paragraph_backward(*count);
             }
             Self::DeleteToLastLine { target_line } => {
                 buffer.delete_to_last_line(*target_line);
@@ -858,8 +720,6 @@ impl RepeatAction {
                     let (start, end) = match delete.as_ref() {
                         Self::DeleteLines { count } => (line, line + count),
                         Self::DeleteVisualLine { line_count } => (line, line + line_count),
-                        Self::DeleteLineDown { count } => (line, line + count + 1),
-                        Self::DeleteLineUp { count } => (line.saturating_sub(*count), line + 1),
                         Self::DeleteToLastLine { target_line }
                         | Self::DeleteToFirstLine { target_line } => {
                             (line.min(*target_line), line.max(*target_line) + 1)
@@ -893,13 +753,10 @@ impl RepeatAction {
                     {
                         return;
                     }
-                    // These normal-mode delete actions clamp an EOL insertion
-                    // point. All other change actions resolve their own start,
+                    // `s` (`DeleteCharForward`) clamps an EOL insertion point.
+                    // All other change actions resolve their own start,
                     // including backward motions and text objects.
-                    if matches!(
-                        delete.as_ref(),
-                        Self::DeleteCharForward { .. } | Self::DeleteToEndOfLine
-                    ) {
+                    if matches!(delete.as_ref(), Self::DeleteCharForward { .. }) {
                         buffer.cursor_mut().set_position(line, col);
                     }
                 }
@@ -1034,7 +891,7 @@ impl RepeatAction {
     }
 }
 
-/// Applies `gu` / `gU` / `g~` over `target`, starting at the cursor, and leaves
+/// Applies `guu` / `gUU` / `g~~` over `target`, starting at the cursor, and leaves
 /// the cursor where it started. The caller wraps this in `buffer.record()`.
 pub fn change_case(buffer: &mut Buffer, transform: CaseTransform, target: CaseTarget) {
     let start = (buffer.cursor().line(), buffer.cursor().col());
@@ -1046,25 +903,6 @@ pub fn change_case(buffer: &mut Buffer, transform: CaseTransform, target: CaseTa
                     transform.apply_to(text)
                 });
             }
-        }
-        CaseTarget::WordForward { count } | CaseTarget::WordEnd { count } => {
-            let inclusive = matches!(target, CaseTarget::WordEnd { .. });
-            if inclusive {
-                crate::editor::Motions::word_end_forward(buffer, count);
-            } else {
-                crate::editor::Motions::word_forward_or_stay(buffer, count, false);
-            }
-            let end = (buffer.cursor().line(), buffer.cursor().col().0);
-            // Inclusive motions land ON the last affected character.
-            let end_col = if inclusive { end.1 + 1 } else { end.1 };
-            transform_char_range(buffer, start.0, start.1 .0, end.0, end_col, |text| {
-                transform.apply_to(text)
-            });
-        }
-        CaseTarget::ToEndOfLine => {
-            transform_line_range(buffer, start.0, start.1 .0, usize::MAX, |text| {
-                transform.apply_to(text)
-            });
         }
     }
     buffer.cursor_mut().set_position(start.0, start.1);
