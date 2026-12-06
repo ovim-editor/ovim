@@ -325,7 +325,9 @@ impl Editor {
             } else {
                 "The test task failed before reporting results. Last output:".to_string()
             });
-            run.lines.extend(tail);
+            for line in tail {
+                run.push_line(line);
+            }
         } else {
             run.lines.extend(junit_panel_lines(&cases));
         }

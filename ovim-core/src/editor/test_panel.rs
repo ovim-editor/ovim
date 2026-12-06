@@ -67,7 +67,12 @@ pub struct TestRun {
 
 impl TestRun {
     pub(crate) fn push_line(&mut self, line: String) {
-        self.lines.push(line);
+        let clean = if line.contains('\x1b') {
+            crate::launch::diagnostics::strip_ansi(&line).into_owned()
+        } else {
+            line
+        };
+        self.lines.push(clean);
         if self.lines.len() > MAX_RUN_LINES {
             let excess = self.lines.len() - MAX_RUN_LINES;
             self.lines.drain(..excess);
@@ -611,5 +616,23 @@ mod tests {
     fn format_duration_styles() {
         assert_eq!(format_duration(Duration::from_millis(400)), "0.4s");
         assert_eq!(format_duration(Duration::from_secs(125)), "2m 05s");
+    }
+
+    #[test]
+    fn push_line_strips_ansi_escape_sequences() {
+        let mut state = TestPanelState::default();
+        state.start_run("file", "cargo test".into(), "ovim".into());
+        let run = state.runs.last_mut().unwrap();
+        run.push_line("\x1b[32mtest foo ... ok\x1b[0m".into());
+        run.push_line("\x1b[1;31mtest result: FAILED. 1 passed; 1 failed; 0 ignored\x1b[0m".into());
+        assert_eq!(run.lines[0], "test foo ... ok");
+        assert_eq!(
+            run.lines[1],
+            "test result: FAILED. 1 passed; 1 failed; 0 ignored"
+        );
+        assert_eq!(
+            extract_summary(&run.lines).as_deref(),
+            Some("1 passed, 1 failed")
+        );
     }
 }

@@ -285,9 +285,14 @@ impl Editor {
         }
         match response {
             Ok(symbols) if !symbols.is_empty() => {
+                let rope = self.buffer().rope();
                 let converted = symbols
                     .iter()
-                    .map(super::lsp_integration::lsp_modules::navigation::convert_document_symbol)
+                    .map(|sym| {
+                        super::lsp_integration::lsp_modules::navigation::convert_document_symbol(
+                            sym, rope,
+                        )
+                    })
                     .collect();
                 let state = &mut self.ui_panels.outline;
                 state.symbols = converted;

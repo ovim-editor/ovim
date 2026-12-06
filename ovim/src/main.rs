@@ -214,6 +214,7 @@ async fn main() -> Result<()> {
     if render {
         editor.buffer_mut().enable_syntax_highlighting();
         let (width, height) = dimension.unwrap_or((80, 24));
+        ovim::frontend::handle_viewport_resize(&mut editor, width, height);
         match ovim::ui::render_editor_to_ansi(&mut editor, width, height) {
             Ok(ansi) => {
                 #[allow(clippy::print_stdout)]

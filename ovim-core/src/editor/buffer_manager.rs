@@ -434,16 +434,31 @@ impl Editor {
     /// that file path. If (legacy) duplicates exist the current buffer wins so
     /// an edit can never land on a hidden twin of the visible buffer.
     pub(crate) fn find_buffer_by_path(&self, file_path: &str) -> Option<usize> {
-        let same = |index: usize| {
-            self.buffers
-                .get(index)
-                .and_then(|buffer| buffer.file_path())
-                .is_some_and(|buf_path| paths_identify_same_file(buf_path, file_path))
-        };
-        if same(self.current_buffer_index) {
+        if self
+            .buffers
+            .get(self.current_buffer_index)
+            .and_then(|buffer| buffer.file_path())
+            .is_some_and(|buf_path| buf_path == file_path)
+        {
             return Some(self.current_buffer_index);
         }
-        (0..self.buffers.len()).find(|&index| same(index))
+        let target_key = canonical_path_key(file_path);
+        let matches = |index: usize| {
+            let Some(buffer) = self.buffers.get(index) else {
+                return false;
+            };
+            if buffer.file_path() == Some(file_path) {
+                return true;
+            }
+            buffer
+                .canonical_file_path()
+                .is_some_and(|cached| *cached == target_key)
+        };
+        if matches(self.current_buffer_index) {
+            return Some(self.current_buffer_index);
+        }
+        (0..self.buffers.len())
+            .find(|&index| index != self.current_buffer_index && matches(index))
     }
 
     /// Finds or loads a buffer by URI, returning its index
@@ -628,12 +643,13 @@ impl Editor {
         if let Some(file_path) = file_path {
             let state = self.lsp.state.document_sync.entry(file_path).or_default();
             state.mark_modified();
+            state.force_full_resend = true;
         }
 
         if buffer_index == self.current_buffer_index {
             self.invalidate_hover_cache();
-            self.request_diagnostics_refresh();
         }
+        self.request_diagnostics_refresh();
 
         all_applied
     }

@@ -486,7 +486,9 @@ impl AgentSupervisor {
             let live = self.inner.live.lock().await;
             for current in &descendants {
                 if let Some(handle) = live.get(current) {
-                    handle.cancellation.cancel(reason.clone());
+                    if !handle.cancellation.cancel(reason.clone()) {
+                        handle.abort_handle.abort();
+                    }
                     continue;
                 }
                 // Not live. Because promotion holds `live` (see drain_ready),
@@ -615,59 +617,92 @@ impl AgentSupervisor {
                 record
             };
             let cancellation = AgentCancellationToken::new();
-            let supervisor = self.clone();
-            let task_record = record.clone();
-            let task_cancellation = cancellation.clone();
+            let worker_supervisor = self.clone();
+            let worker_record = record.clone();
+            let worker_cancellation = cancellation.clone();
             let (launch, launched) = tokio::sync::oneshot::channel();
-            // The permit is handed to run_one rather than held by this block, so
-            // run_one can release it before spawning the re-drain. Dropping it
-            // here (i.e. after run_one returns) would let the re-drain observe
-            // the slot as still occupied and give up with a child left Queued.
-            let task = tokio::spawn(async move {
+            // Run the child loop in its own task and keep its AbortHandle in
+            // `live`, while a lightweight watchdog task awaits the JoinHandle.
+            // That way both panics inside the child loop AND forced aborts via
+            // `abort_handle.abort()` are caught by the watchdog and always run
+            // terminalization, `live` removal, permit release, waiter wakeup,
+            // and queued-sibling re-drain. (OV-00321)
+            let worker = tokio::spawn(async move {
                 let _ = launched.await;
-                supervisor
-                    .run_one(task_record, task_cancellation, permit)
-                    .await;
+                worker_supervisor
+                    .run_one_inner(&worker_record, worker_cancellation)
+                    .await
             });
             live.insert(
                 record.handle.agent_id.clone(),
                 LiveAgentHandle {
-                    dispatch: record.handle,
+                    dispatch: record.handle.clone(),
                     cancellation,
-                    abort_handle: task.abort_handle(),
+                    abort_handle: worker.abort_handle(),
                 },
             );
             // Publish before releasing the gate so the spawned task cannot reach
-            // run_one (and its own `live` access) until the handle is in place.
+            // run_one_inner (and its own `live` access) until the handle is in place.
             drop(live);
             let _ = launch.send(());
+            // The permit is handed to supervise_child rather than held by the
+            // worker, so it is released before spawning the re-drain. Dropping
+            // it after returning would let the re-drain observe the slot as
+            // still occupied and give up with a child left Queued.
+            let watchdog_supervisor = self.clone();
+            tokio::spawn(async move {
+                watchdog_supervisor
+                    .supervise_child(record, worker, permit)
+                    .await;
+            });
         }
         Ok(())
     }
 
-    async fn run_one(
+    async fn supervise_child(
         &self,
         record: AgentDispatchRecord,
-        cancellation: AgentCancellationToken,
+        worker: tokio::task::JoinHandle<Result<(), AgentSupervisorError>>,
         permit: OwnedSemaphorePermit,
     ) {
-        let result = self.run_one_inner(&record, cancellation).await;
-        if let Err(error) = result {
+        let failure: Option<(HandoffStatus, String)> = match worker.await {
+            Ok(Ok(())) => None,
+            Ok(Err(error)) => {
+                let status = match &error {
+                    AgentSupervisorError::Loop(AgentLoopError::CancelledBeforeBinding(_)) => {
+                        HandoffStatus::Interrupted
+                    }
+                    AgentSupervisorError::Loop(AgentLoopError::TimedOutBeforeBinding) => {
+                        HandoffStatus::TimedOut
+                    }
+                    _ => HandoffStatus::Failed,
+                };
+                Some((status, format!("child loop infrastructure failed: {error}")))
+            }
+            Err(join_error) if join_error.is_panic() => {
+                let message = panic_payload_message(join_error.into_panic());
+                crate::log_warn!(
+                    "agent_runtime",
+                    "child loop panicked for {}: {message}",
+                    record.handle.agent_id
+                );
+                Some((
+                    HandoffStatus::Failed,
+                    format!("child loop panicked: {message}"),
+                ))
+            }
+            Err(join_error) => Some((
+                HandoffStatus::Interrupted,
+                format!("child loop aborted: {join_error}"),
+            )),
+        };
+
+        if let Some((status, detail)) = failure {
             if let Ok(mut sessions) = self.inner.idle_sessions.lock() {
                 sessions.remove(&record.handle.agent_id);
             }
-            let status = match &error {
-                AgentSupervisorError::Loop(AgentLoopError::CancelledBeforeBinding(_)) => {
-                    HandoffStatus::Interrupted
-                }
-                AgentSupervisorError::Loop(AgentLoopError::TimedOutBeforeBinding) => {
-                    HandoffStatus::TimedOut
-                }
-                _ => HandoffStatus::Failed,
-            };
             // Route through terminalize_locked so an infrastructure failure also
             // rejects any unsettled steering (this path previously skipped it).
-            let detail = format!("child loop infrastructure failed: {error}");
             match self.terminalize_failed_child(&record, status, &detail) {
                 Ok(Some(terminal)) => {
                     if let Err(notify_error) = self.notify_terminal(&record, &terminal) {
@@ -1445,6 +1480,16 @@ impl fmt::Display for AgentSupervisorError {
 }
 
 impl std::error::Error for AgentSupervisorError {}
+
+fn panic_payload_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(msg) = payload.downcast_ref::<&str>() {
+        (*msg).to_string()
+    } else if let Some(msg) = payload.downcast_ref::<String>() {
+        msg.clone()
+    } else {
+        "unknown panic payload".to_string()
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -2439,5 +2484,135 @@ mod tests {
                 handle.agent_id
             );
         }
+    }
+
+    /// OV-00321: a panic inside a child loop must never leave the agent stuck in
+    /// `inner.live` or stall queued siblings waiting on its concurrency slot.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn child_panic_terminalizes_and_drains_queued_sibling() {
+        struct PanickingProvider;
+
+        impl AgentProviderAdapter for PanickingProvider {
+            fn start(
+                &self,
+                _request: AgentProviderStart,
+            ) -> super::super::AgentFuture<
+                '_,
+                Result<Box<dyn AgentProviderSession>, AgentProviderError>,
+            > {
+                Box::pin(async {
+                    panic!("simulated provider panic");
+                })
+            }
+        }
+
+        struct MixedFactory {
+            normal: FakeInputFactory,
+        }
+
+        impl AgentLoopInputFactory for MixedFactory {
+            fn build(
+                &self,
+                dispatch: &AgentDispatchRecord,
+            ) -> Result<AgentLoopDependencies, String> {
+                let mut deps = self.normal.build(dispatch)?;
+                if dispatch.objective.contains("panic") {
+                    deps.provider = Arc::new(PanickingProvider);
+                }
+                Ok(deps)
+            }
+        }
+
+        let sink = Arc::new(InMemoryRunEventSink::new());
+        let factory = Arc::new(MixedFactory {
+            normal: FakeInputFactory::new(Duration::from_millis(5)),
+        });
+        let config = AgentSupervisorConfig {
+            max_concurrent: 1,
+            max_queued: 4,
+            ..AgentSupervisorConfig::default()
+        };
+        let run_id = RunId::new();
+        let root = AgentId::new();
+        let supervisor =
+            AgentSupervisor::new(run_id, root.clone(), sink, catalog(), factory, config).unwrap();
+
+        let panicking = supervisor.dispatch(request("panic child")).await.unwrap();
+        let sibling = supervisor
+            .dispatch(request("queued sibling"))
+            .await
+            .unwrap();
+
+        assert!(
+            supervisor
+                .wait_for_idle(Duration::from_secs(5))
+                .await
+                .unwrap(),
+            "supervisor must reach idle after a child loop panics"
+        );
+        assert_eq!(
+            supervisor.state(&panicking.agent_id).unwrap(),
+            Some(DispatchState::Failed)
+        );
+        assert_eq!(
+            supervisor.state(&sibling.agent_id).unwrap(),
+            Some(DispatchState::Completed)
+        );
+        assert!(supervisor.inner.live.lock().await.is_empty());
+        assert_eq!(
+            supervisor.mailbox(root).unwrap().pending().unwrap().len(),
+            2
+        );
+    }
+
+    /// OV-00321: a second interrupt on a still-live child escalates via
+    /// `abort_handle.abort()` and still runs full supervisor cleanup.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn second_interrupt_forces_abort_and_cleans_up() {
+        let sink = Arc::new(InMemoryRunEventSink::new());
+        let factory = Arc::new(FakeInputFactory::new(Duration::from_secs(30)));
+        let (supervisor, _run_id, root) =
+            supervisor_with(sink, factory, AgentSupervisorConfig::default());
+
+        let child = supervisor
+            .dispatch_nonblocking(request("slow child"))
+            .unwrap();
+        while !supervisor
+            .inner
+            .live
+            .lock()
+            .await
+            .contains_key(&child.agent_id)
+        {
+            tokio::task::yield_now().await;
+        }
+
+        // First interrupt requests cooperative cancellation; calling interrupt
+        // immediately again while the task is still live escalates to abort().
+        supervisor
+            .interrupt(&child.agent_id, "first cancel")
+            .await
+            .unwrap();
+        supervisor
+            .interrupt(&child.agent_id, "force abort")
+            .await
+            .unwrap();
+
+        assert!(
+            supervisor
+                .wait_for_idle(Duration::from_secs(5))
+                .await
+                .unwrap(),
+            "supervisor must reach idle after forced abort"
+        );
+        assert_eq!(
+            supervisor.state(&child.agent_id).unwrap(),
+            Some(DispatchState::Interrupted)
+        );
+        assert!(supervisor.inner.live.lock().await.is_empty());
+        assert_eq!(
+            supervisor.mailbox(root).unwrap().pending().unwrap().len(),
+            1
+        );
     }
 }

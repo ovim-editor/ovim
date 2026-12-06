@@ -100,6 +100,7 @@ impl Buffer {
             cursor: Cursor::new(0, GraphemeCol::ZERO),
             modified: false,
             file_path: Some(path_str.clone()),
+            canonical_file_path: Some(crate::editor::buffer_manager::canonical_path_key(&path_str)),
             line_ending,
             encoding,
             syntax: None,
@@ -191,8 +192,11 @@ impl Buffer {
         // CRITICAL: Only update file_path if it changed (Save As scenario)
         // Preserves URI stability for LSP tracking
         if self.file_path.as_deref() != Some(&path_str) {
-            self.file_path = Some(path_str);
+            self.file_path = Some(path_str.clone());
         }
+        self.canonical_file_path = Some(crate::editor::buffer_manager::canonical_path_key(
+            &path_str,
+        ));
         if self.line_ending == LineEnding::Mixed {
             self.line_ending = LineEnding::Lf;
         }

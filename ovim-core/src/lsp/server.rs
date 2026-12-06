@@ -574,7 +574,7 @@ impl LanguageServerInner {
 
     /// Returns the current capability flags.
     fn cap_flags(&self) -> LspCapFlags {
-        LspCapFlags::from_bits_truncate(self.cap_flags.load(Ordering::Relaxed))
+        LspCapFlags::from_bits_truncate(self.cap_flags.load(Ordering::Acquire))
     }
 
     /// Checks whether a specific capability flag is set.
@@ -585,9 +585,9 @@ impl LanguageServerInner {
     /// Atomically sets or clears a single capability flag.
     fn set_cap(&self, flag: LspCapFlags, enabled: bool) {
         if enabled {
-            self.cap_flags.fetch_or(flag.bits(), Ordering::Relaxed);
+            self.cap_flags.fetch_or(flag.bits(), Ordering::AcqRel);
         } else {
-            self.cap_flags.fetch_and(!flag.bits(), Ordering::Relaxed);
+            self.cap_flags.fetch_and(!flag.bits(), Ordering::AcqRel);
         }
     }
 }
@@ -1969,7 +1969,7 @@ impl LanguageServer {
     fn cache_capabilities(&self, caps: &ServerCapabilities) {
         self.inner
             .cap_flags
-            .store(capability_flags(caps).bits(), Ordering::Relaxed);
+            .store(capability_flags(caps).bits(), Ordering::Release);
     }
 
     /// Sets a cached capability flag based on an LSP method name from dynamic registration.

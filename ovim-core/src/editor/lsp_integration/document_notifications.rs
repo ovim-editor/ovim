@@ -150,43 +150,39 @@ impl Editor {
     pub async fn send_lsp_save_if_needed(&mut self) {
         const SAVE_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
 
-        let Some(file_path) = self.buffer().file_path().map(|p| p.to_string()) else {
-            return;
-        };
+        let current_file_path = self.buffer().file_path().map(|p| p.to_string());
+        let pending_saves: Vec<String> = self
+            .lsp
+            .state
+            .document_sync
+            .iter()
+            .filter_map(|(path, state)| state.should_send_save().then(|| path.clone()))
+            .collect();
 
-        let uri = match uri_from_file_path(&file_path) {
-            Some(u) => u,
-            None => return,
-        };
-
-        let state_key = file_path.to_string();
-        let mut should_send = false;
-
-        // Check if we should send save notification
-        if let Some(state) = self.lsp.state.document_sync.get(&state_key) {
-            if state.should_send_save() {
-                should_send = true;
+        for file_path in pending_saves {
+            let Some(uri) = uri_from_file_path(&file_path) else {
+                continue;
+            };
+            let is_current = current_file_path.as_deref() == Some(file_path.as_str());
+            if is_current {
+                // Ensure didOpen/didChange state for the current URI before sending didSave.
+                self.ensure_lsp_document_synced().await;
             }
-        }
-
-        if should_send {
-            // Ensure didOpen/didChange state for this URI before sending didSave.
-            self.ensure_lsp_document_synced().await;
-
-            // Get buffer content BEFORE we update the state
-            let content = self.buffer().rope().to_string();
-
-            // Get language_id from file extension
-            let language_id = match self.language_id_for_path(&file_path) {
-                Some(id) => id,
-                None => return,
+            let content = if is_current {
+                self.buffer().rope().to_string()
+            } else if let Some(index) = self.find_buffer_by_path(&file_path) {
+                self.buffers[index].rope().to_string()
+            } else {
+                continue;
             };
 
+            let Some(language_id) = self.language_id_for_path(&file_path) else {
+                continue;
+            };
             let Some(ref lsp) = self.lsp.state.lsp_manager else {
                 return;
             };
 
-            // Send the didSave notification to all servers for this language
             match lsp
                 .did_save_broadcast(uri, &language_id, Some(content))
                 .await
@@ -196,7 +192,7 @@ impl Editor {
                     // invalidates inlay_hints + diagnostics because servers
                     // may re-analyze on save (e.g. rust-analyzer's cargo
                     // check pass) and emit fresh data for unchanged buffers.
-                    self.on_lsp_save_sent(&state_key);
+                    self.on_lsp_save_sent(&file_path);
                 }
                 Err(e) => {
                     crate::lsp_warn!(
@@ -206,7 +202,7 @@ impl Editor {
                         e,
                         SAVE_RETRY_DELAY
                     );
-                    if let Some(state) = self.lsp.state.document_sync.get_mut(&state_key) {
+                    if let Some(state) = self.lsp.state.document_sync.get_mut(&file_path) {
                         state.defer_save_retry(SAVE_RETRY_DELAY);
                     }
                 }
@@ -346,12 +342,18 @@ impl Editor {
             // This runs every tick for every open buffer: an unchanged one
             // must cost nothing, so its text is copied only once it is known
             // to have been modified.
-            let Some(state) = state.filter(|state| state.is_modified()) else {
+            let Some(state) = state.filter(|state| state.is_modified() || state.force_full_resend)
+            else {
                 continue;
             };
-            let old_content = state.last_flushed_content.clone();
+            let force_full_resend = state.force_full_resend;
+            let old_content = if force_full_resend {
+                None
+            } else {
+                state.last_flushed_content.clone()
+            };
             let content: Arc<str> = Arc::from(self.buffers[index].rope().to_string());
-            if old_content.as_deref() == Some(&*content) {
+            if !force_full_resend && old_content.as_deref() == Some(&*content) {
                 if let Some(state) = self.lsp.state.document_sync.get_mut(&file_path) {
                     state.buffer_modified = false;
                 }
@@ -367,12 +369,14 @@ impl Editor {
             let queued_version = lsp.get_document_version(&uri).await;
             if let Some(state) = self.lsp.state.document_sync.get_mut(&file_path) {
                 state.mark_change_queued(content, queued_version);
+                state.force_full_resend = false;
             }
             if let Ok(Some((text, version))) = lsp
                 .flush_pending_changes_broadcast(&uri, &language_id)
                 .await
             {
                 self.mark_document_flushed(&file_path, Arc::from(text), version);
+                self.request_diagnostics_refresh();
             }
         }
     }

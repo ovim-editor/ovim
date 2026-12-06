@@ -60,6 +60,9 @@ pub struct Buffer {
     pub(super) modified: bool,
     /// Optional file path for this buffer
     pub(super) file_path: Option<String>,
+    /// Cached canonicalized identity of `file_path` for fast O(1)-syscall
+    /// buffer lookups in `find_buffer_by_path`. (OV-00184)
+    pub(super) canonical_file_path: Option<PathBuf>,
     /// Line ending style for this buffer (LF, CRLF, CR, or mixed on load)
     pub(super) line_ending: LineEnding,
     /// File encoding for this buffer
@@ -147,6 +150,7 @@ impl Buffer {
             cursor: Cursor::new(0, GraphemeCol::ZERO),
             modified: false,
             file_path: None,
+            canonical_file_path: None,
             line_ending: LineEnding::default(),
             encoding: FileEncoding::default(),
             syntax: None,
@@ -261,6 +265,7 @@ impl Buffer {
             cursor: Cursor::new(0, GraphemeCol::ZERO),
             modified: false,
             file_path: None,
+            canonical_file_path: None,
             line_ending: LineEnding::detect(content.as_bytes()),
             encoding: FileEncoding::Utf8, // from_str always gets valid UTF-8
             syntax: None,
@@ -468,6 +473,11 @@ impl Buffer {
         self.file_path.as_deref()
     }
 
+    /// Cached canonicalized identity of `file_path`, if set.
+    pub(crate) fn canonical_file_path(&self) -> Option<&PathBuf> {
+        self.canonical_file_path.as_ref()
+    }
+
     /// Presentation-only label for pathless buffers (see the field docs).
     pub fn display_name(&self) -> Option<&str> {
         self.display_name.as_deref()
@@ -491,7 +501,11 @@ impl Buffer {
     pub fn set_file_path(&mut self, path: String) {
         let path_buf = PathBuf::from(path);
         let absolute_path = file_io::normalize_path(&path_buf);
-        self.file_path = Some(absolute_path.to_string_lossy().to_string());
+        let path_str = absolute_path.to_string_lossy().to_string();
+        self.canonical_file_path = Some(crate::editor::buffer_manager::canonical_path_key(
+            &path_str,
+        ));
+        self.file_path = Some(path_str);
     }
 
     /// Gets the number of lines in the buffer (Vim semantics)

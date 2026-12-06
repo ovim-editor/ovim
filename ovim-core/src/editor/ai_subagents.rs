@@ -143,6 +143,10 @@ pub(crate) struct AiSubagentService {
     /// complete version for the projection because every state transition
     /// appends a durable event.
     snapshot_cache: Mutex<Option<CachedControlPlaneSnapshot>>,
+    /// Async UI control errors (interrupt/follow-up) reported back to the main
+    /// editor loop on the next tick so failures overwrite the optimistic status
+    /// line instead of failing silently in the log. (OV-00322)
+    pending_ui_control_errors: Arc<Mutex<Vec<String>>>,
 }
 
 struct CachedControlPlaneSnapshot {
@@ -254,6 +258,7 @@ impl AiSubagentService {
             provider: Arc::new(ProfileAgentProvider::new(config)),
             runs: Mutex::new(HashMap::new()),
             snapshot_cache: Mutex::new(None),
+            pending_ui_control_errors: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -1336,18 +1341,34 @@ impl Editor {
     /// O(1) against the durable watermark; the snapshot itself is only rebuilt
     /// on the next render (and then memoized).
     pub fn poll_ai_subagent_repaint(&mut self) -> bool {
+        let mut dirty = false;
+        let control_error = self
+            .ai_state
+            .subagents
+            .pending_ui_control_errors
+            .lock()
+            .ok()
+            .and_then(|mut errors| {
+                let last = errors.pop();
+                errors.clear();
+                last
+            });
+        if let Some(error) = control_error {
+            self.set_status_message(format!("Delegated agent control failed: {error}"));
+            dirty = true;
+        }
         let Some(run_id) = self.current_subagent_run_id() else {
-            return false;
+            return dirty;
         };
         let current = match self.headless_subagent_run(&run_id) {
             Ok(run) => run.store.last_sequence(&run_id).ok().flatten().unwrap_or(0),
             Err(_) => 0,
         };
         let Some(chat) = self.ai_state.chat.as_mut() else {
-            return false;
+            return dirty;
         };
         if chat.last_observed_agent_sequence == current {
-            return false;
+            return dirty;
         }
         chat.last_observed_agent_sequence = current;
         true
@@ -1642,56 +1663,51 @@ impl Editor {
         let Some(chat) = self.ai_state.chat.as_ref() else {
             return Ok(false);
         };
-        if chat.pending_agent_composer_action.is_none() {
+        let Some(action) = chat.pending_agent_composer_action.as_ref() else {
             return Ok(false);
-        }
+        };
         let content = chat.input.trim().to_string();
         if content.is_empty() {
             return Err("delegated-agent message/objective cannot be empty".into());
         }
-        let chat = self.ai_state.chat.as_mut().expect("chat checked above");
-        let action = chat
-            .pending_agent_composer_action
-            .take()
-            .expect("action checked above");
-        chat.input.clear();
-        chat.input_cursor = 0;
+        let action_kind = action.kind;
+        let agent_id = action.agent_id.clone();
 
-        let (tool_name, arguments, status) = match action.kind {
+        let (tool_name, arguments, status) = match action_kind {
             super::ai_chat_state::AgentComposerActionKind::Message => (
                 SEND_MESSAGE_TOOL,
-                json!({"agent_id": action.agent_id.clone(), "message": content}),
+                json!({"agent_id": agent_id.clone(), "message": content}),
                 "Message queued for delegated agent",
             ),
             super::ai_chat_state::AgentComposerActionKind::Followup => (
                 FOLLOWUP_AGENT_TOOL,
-                json!({"agent_id": action.agent_id.clone(), "objective": content}),
+                json!({"agent_id": agent_id.clone(), "objective": content}),
                 "Follow-up queued for delegated agent",
             ),
         };
         let call = ToolCallInfo {
-            id: format!("ui-{tool_name}-{}", action.agent_id),
+            id: format!("ui-{tool_name}-{agent_id}"),
             name: tool_name.into(),
             arguments,
         };
-        if action.kind == super::ai_chat_state::AgentComposerActionKind::Message {
+        if action_kind == super::ai_chat_state::AgentComposerActionKind::Message {
             self.send_ai_subagent_operator_message(&call.arguments)?;
             self.set_status_message(status);
         } else {
             self.spawn_ai_agent_ui_control(call, status)?;
         }
+        // Only clear the composer draft after the fallible send/spawn succeeds
+        // so a transient error never discards the user's message. (OV-00322)
         // Selecting an agent establishes a conversation context, not a
         // one-shot command. Keep the primary draft parked until Esc/Primary,
         // and route subsequent input to the same child. A restarted child is
         // steerable after its follow-up turn begins.
         if let Some(chat) = self.ai_state.chat.as_mut() {
-            chat.pending_agent_composer_action =
-                Some(super::ai_chat_state::PendingAgentComposerAction {
-                    kind: super::ai_chat_state::AgentComposerActionKind::Message,
-                    agent_id: action.agent_id,
-                    previous_input: action.previous_input,
-                    previous_cursor: action.previous_cursor,
-                });
+            chat.input.clear();
+            chat.input_cursor = 0;
+            if let Some(pending) = chat.pending_agent_composer_action.as_mut() {
+                pending.kind = super::ai_chat_state::AgentComposerActionKind::Message;
+            }
         }
         Ok(true)
     }
@@ -1718,12 +1734,16 @@ impl Editor {
         let prepared = self.prepare_ai_subagent_operator_control(&call)?;
         let runtime = tokio::runtime::Handle::try_current()
             .map_err(|_| "delegated-agent controls require an async runtime".to_string())?;
+        let errors = Arc::clone(&self.ai_state.subagents.pending_ui_control_errors);
         runtime.spawn(async move {
             if let ToolResult::Error(error) = prepared.execute().await {
                 crate::log_warn!(
                     "agent_runtime",
                     "delegated-agent UI control failed: {error}"
                 );
+                if let Ok(mut queue) = errors.lock() {
+                    queue.push(error);
+                }
             }
         });
         self.set_status_message(status);

@@ -39,13 +39,16 @@ impl Editor {
         let ctx = self.prepare_lsp_request("outline").await.ok();
         // The fallback is cheap and reads the buffer: compute it up front.
         let symbols = self.treesitter_outline();
+        let rope = self.buffer().rope().clone();
         tokio::spawn(async move {
             if let Some(ctx) = ctx {
                 let result = ctx.lsp.document_symbols(&ctx.uri, &ctx.language_id).await;
                 if let Ok(symbols) = result {
                     if !symbols.is_empty() {
-                        let outline_symbols: Vec<OutlineSymbol> =
-                            symbols.iter().map(convert_document_symbol).collect();
+                        let outline_symbols: Vec<OutlineSymbol> = symbols
+                            .iter()
+                            .map(|sym| convert_document_symbol(sym, &rope))
+                            .collect();
                         let count = count_symbols(&outline_symbols);
                         return OutlineInfo {
                             file,
@@ -372,12 +375,34 @@ fn char_position(node: &tree_sitter::Node, source: &[u8]) -> (usize, usize) {
     )
 }
 
-pub(crate) fn convert_document_symbol(sym: &lsp_types::DocumentSymbol) -> OutlineSymbol {
+fn utf16_selection_col(rope: &ropey::Rope, line: usize, utf16_col: u32) -> usize {
+    if line >= rope.len_lines() {
+        return utf16_col as usize;
+    }
+    let line_str: String = rope
+        .line(line)
+        .chars()
+        .take_while(|&c| c != '\n' && c != '\r')
+        .collect();
+    let char_col = crate::lsp::utf16_to_char_col(&line_str, utf16_col);
+    crate::unicode::char_to_grapheme_col(&line_str, crate::unicode::CharCol(char_col)).0
+}
+
+pub(crate) fn convert_document_symbol(
+    sym: &lsp_types::DocumentSymbol,
+    rope: &ropey::Rope,
+) -> OutlineSymbol {
     let children = sym
         .children
         .as_ref()
-        .map(|c| c.iter().map(convert_document_symbol).collect())
+        .map(|c| {
+            c.iter()
+                .map(|child| convert_document_symbol(child, rope))
+                .collect()
+        })
         .unwrap_or_default();
+    let sel_line = sym.selection_range.start.line as usize;
+    let sel_col = utf16_selection_col(rope, sel_line, sym.selection_range.start.character);
     OutlineSymbol {
         name: sym.name.clone(),
         kind: symbol_kind_str(sym.kind),
@@ -385,10 +410,7 @@ pub(crate) fn convert_document_symbol(sym: &lsp_types::DocumentSymbol) -> Outlin
         start_line: sym.range.start.line as usize + 1,
         end_line: sym.range.end.line as usize + 1,
         children,
-        selection: Some((
-            sym.selection_range.start.line as usize,
-            sym.selection_range.start.character as usize,
-        )),
+        selection: Some((sel_line, sel_col)),
     }
 }
 
@@ -558,4 +580,42 @@ fn collect_symbols(
     }
 
     symbols
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn convert_document_symbol_converts_utf16_selection_col_to_grapheme_col() {
+        // "/* 🚀 */ fn foo() {}"
+        //  0123  45678901
+        // In UTF-16, 🚀 takes 2 code units, so `foo` starts at UTF-16 col 12,
+        // while its grapheme column is 11.
+        let line = "/* 🚀 */ fn foo() {}";
+        let rope = ropey::Rope::from_str(line);
+        let utf16_foo = line[..line.find("foo").unwrap()].encode_utf16().count() as u32;
+        assert_eq!(utf16_foo, 12);
+
+        #[allow(deprecated)]
+        let sym = lsp_types::DocumentSymbol {
+            name: "foo".to_string(),
+            detail: None,
+            kind: lsp_types::SymbolKind::FUNCTION,
+            tags: None,
+            deprecated: None,
+            range: lsp_types::Range::new(
+                lsp_types::Position::new(0, 0),
+                lsp_types::Position::new(0, 20),
+            ),
+            selection_range: lsp_types::Range::new(
+                lsp_types::Position::new(0, utf16_foo),
+                lsp_types::Position::new(0, utf16_foo + 3),
+            ),
+            children: None,
+        };
+
+        let converted = convert_document_symbol(&sym, &rope);
+        assert_eq!(converted.selection, Some((0, 11)));
+    }
 }

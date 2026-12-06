@@ -43,7 +43,7 @@ mod ai_tool_path;
 mod ai_tool_streaming;
 mod ai_workflow;
 mod blame_commands;
-mod buffer_manager;
+pub(crate) mod buffer_manager;
 mod build_state;
 mod change_building;
 mod change_tracking;
