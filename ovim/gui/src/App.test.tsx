@@ -1490,6 +1490,35 @@ describe("Ovim Solid workbench", () => {
         }
     });
 
+    it("renders angle-bracket completion descriptions like Class<?> without double escaping", () => {
+        mockSnapshot.completion = {
+            selected: 0,
+            total: 1,
+            items: [
+                {
+                    index: 0,
+                    label: "getClass",
+                    detail: "()",
+                    description: "Class<?>",
+                    kind: "Method",
+                    kindGlyph: "m",
+                    kindClass: "function",
+                    matched: [],
+                },
+            ],
+        };
+        try {
+            const result = render(() => <App />);
+            const desc = result.container.querySelector(
+                ".completion-description",
+            );
+            expect(desc?.textContent).toBe("Class<?>");
+            expect(desc?.textContent).not.toContain("&lt;");
+        } finally {
+            delete mockSnapshot.completion;
+        }
+    });
+
     it("marks a closed fold header with the hidden line count", () => {
         const pane = mockSnapshot.panes[0];
         const original = pane.lines[0].folded;
