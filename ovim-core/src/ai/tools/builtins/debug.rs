@@ -146,7 +146,7 @@ pub(super) fn debug_stop_def() -> ToolDefinition {
 pub(super) fn debug_step_def() -> ToolDefinition {
     ToolDefinition {
         name: "debug_step".to_string(),
-        description: "Control execution in an active debug session ('continue', 'step_over',             'step_in', 'step_out', or 'select_frame') and wait briefly for the next stop so the             updated stack trace and local variables are returned directly."
+        description: "Control execution in an active debug session ('continue', 'pause', 'step_over',             'step_in', 'step_out', 'restart_frame', or 'select_frame') and wait briefly for the next stop so the             updated stack trace and local variables are returned directly."
             .to_string(),
         required_scope: RequiredScope {
             file_scope: FileScope::Project,
@@ -160,9 +160,11 @@ pub(super) fn debug_step_def() -> ToolDefinition {
                 name: "action".to_string(),
                 param_type: string_enum(&[
                     "continue",
+                    "pause",
                     "step_over",
                     "step_in",
                     "step_out",
+                    "restart_frame",
                     "select_frame",
                 ]),
                 required: true,
@@ -172,7 +174,7 @@ pub(super) fn debug_step_def() -> ToolDefinition {
                 name: "frame_index".to_string(),
                 param_type: ParamType::Integer,
                 required: false,
-                description: "0-based stack frame index (required when action='select_frame')."
+                description: "0-based stack frame index (required for 'select_frame', optional for 'restart_frame')."
                     .to_string(),
             },
             ToolParam {
@@ -258,12 +260,21 @@ pub(super) fn debug_reload_def() -> ToolDefinition {
         },
         side_effect: SideEffect::External,
         custom_input_schema: None,
-        parameters: vec![ToolParam {
-            name: "source_files".to_string(),
-            param_type: ParamType::StringArray,
-            required: false,
-            description: "Optional list of source file paths to compile and hot-swap.                 If omitted or empty, the adapter auto-discovers recently modified files."
-                .to_string(),
-        }],
+        parameters: vec![
+            ToolParam {
+                name: "source_files".to_string(),
+                param_type: ParamType::StringArray,
+                required: false,
+                description: "Optional list of source file paths to compile and hot-swap.                 If omitted or empty, the adapter auto-discovers recently modified files."
+                    .to_string(),
+            },
+            ToolParam {
+                name: "restart_frame".to_string(),
+                param_type: ParamType::Boolean,
+                required: false,
+                description: "If true and the debuggee is currently stopped on an adapter supporting `restartFrame`, unwind and re-enter the current stack frame immediately after Hot Code Replace."
+                    .to_string(),
+            },
+        ],
     }
 }

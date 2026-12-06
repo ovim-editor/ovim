@@ -269,7 +269,15 @@ impl DebugAdapterClient {
     }
 
     pub async fn step_in(&self, thread_id: u64) -> Result<()> {
-        let args = serde_json::json!({ "threadId": thread_id });
+        self.step_in_target(thread_id, None).await
+    }
+
+    /// Standard DAP `stepIn`, optionally targeting a specific call from `stepInTargets`.
+    pub async fn step_in_target(&self, thread_id: u64, target_id: Option<u64>) -> Result<()> {
+        let mut args = serde_json::json!({ "threadId": thread_id });
+        if let Some(tid) = target_id {
+            args["targetId"] = serde_json::json!(tid);
+        }
         self.request("stepIn", Some(args)).await?;
         Ok(())
     }
@@ -278,6 +286,33 @@ impl DebugAdapterClient {
         let args = serde_json::json!({ "threadId": thread_id });
         self.request("stepOut", Some(args)).await?;
         Ok(())
+    }
+
+    /// Standard DAP `pause`: suspend a running debuggee thread.
+    pub async fn pause(&self, thread_id: u64) -> Result<()> {
+        let args = serde_json::json!({ "threadId": thread_id });
+        self.request("pause", Some(args)).await?;
+        Ok(())
+    }
+
+    /// Standard DAP `restartFrame` (Drop Frame): unwind and re-enter a stack frame.
+    pub async fn restart_frame(&self, frame_id: u64) -> Result<()> {
+        let args = serde_json::json!({ "frameId": frame_id });
+        self.request("restartFrame", Some(args)).await?;
+        Ok(())
+    }
+
+    /// Standard DAP `stepInTargets` (Smart Step Into): list callable targets on the frame's line.
+    pub async fn step_in_targets(&self, frame_id: u64) -> Result<Vec<DapStepInTarget>> {
+        let args = serde_json::json!({ "frameId": frame_id });
+        let result = self.request("stepInTargets", Some(args)).await?;
+        let targets: Vec<DapStepInTarget> = serde_json::from_value(
+            result
+                .get("targets")
+                .cloned()
+                .unwrap_or(Value::Array(vec![])),
+        )?;
+        Ok(targets)
     }
 
     /// What the thread stopped on (`exceptionInfo`).

@@ -695,6 +695,8 @@ pub struct GuiDebugPanel {
     pub running: bool,
     pub reason: Option<String>,
     pub execution_line: Option<u64>,
+    pub supports_restart_frame: bool,
+    pub supports_redefine_classes: bool,
     pub stack: Vec<GuiDebugFrame>,
     /// Variables, watches, breakpoints and exception filters (everything
     /// but the call stack), with `index` addressing the TUI panel's row list.

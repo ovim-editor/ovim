@@ -361,6 +361,7 @@ mod tests {
             source: None,
             line: 7,
             column: 0,
+            can_restart: None,
         }];
         s.scopes = vec![DapScope {
             name: "Locals".into(),

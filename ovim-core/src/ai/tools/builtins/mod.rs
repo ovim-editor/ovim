@@ -155,14 +155,20 @@ pub fn register_builtins(registry: &mut ToolRegistry) {
     );
     registry.register(record_comprehension_checkpoint_def());
     // Live debugger tools (dispatched via execute_debug_tool)
-    registry.register(debug_state_def());
-    registry.register(debug_breakpoint_def());
-    registry.register(debug_start_def());
-    registry.register(debug_stop_def());
-    registry.register(debug_step_def());
-    registry.register(debug_eval_def());
-    registry.register(debug_set_variable_def());
-    registry.register(debug_reload_def());
+    registry.register_editor_bridge(debug_state_def(), super::EditorBridgeTool::DebugState);
+    registry.register_editor_bridge(
+        debug_breakpoint_def(),
+        super::EditorBridgeTool::DebugBreakpoint,
+    );
+    registry.register_editor_bridge(debug_start_def(), super::EditorBridgeTool::DebugStart);
+    registry.register_editor_bridge(debug_stop_def(), super::EditorBridgeTool::DebugStop);
+    registry.register_editor_bridge(debug_step_def(), super::EditorBridgeTool::DebugStep);
+    registry.register_editor_bridge(debug_eval_def(), super::EditorBridgeTool::DebugEval);
+    registry.register_editor_bridge(
+        debug_set_variable_def(),
+        super::EditorBridgeTool::DebugSetVariable,
+    );
+    registry.register_editor_bridge(debug_reload_def(), super::EditorBridgeTool::DebugReload);
     // External tools (dispatched via execute_external_tool)
     registry.register(bash_def());
     // Mutation tools (dispatched via execute_mutation_tool, not execute_builtin)

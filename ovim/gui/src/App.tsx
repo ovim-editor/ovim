@@ -3986,6 +3986,49 @@ function App() {
                         >
                             Step out
                         </button>
+                        <Show when={debug().running}>
+                            <button
+                                type="button"
+                                title="Pause · :DebugPause"
+                                onClick={() => {
+                                    void mutate("gui_editor_command", {
+                                        command: "DebugPause",
+                                    });
+                                    queueMicrotask(focusEditorInput);
+                                }}
+                            >
+                                Pause
+                            </button>
+                        </Show>
+                        <Show when={debug().supportsRestartFrame}>
+                            <button
+                                type="button"
+                                disabled={debug().running}
+                                title="Drop Frame (Restart Frame) · :DebugRestartFrame"
+                                onClick={() => {
+                                    void mutate("gui_editor_command", {
+                                        command: "DebugRestartFrame",
+                                    });
+                                    queueMicrotask(focusEditorInput);
+                                }}
+                            >
+                                Drop frame
+                            </button>
+                        </Show>
+                        <Show when={debug().supportsRedefineClasses}>
+                            <button
+                                type="button"
+                                title="Hot Code Replace · :DebugReload"
+                                onClick={() => {
+                                    void mutate("gui_editor_command", {
+                                        command: "DebugReload",
+                                    });
+                                    queueMicrotask(focusEditorInput);
+                                }}
+                            >
+                                Hot reload
+                            </button>
+                        </Show>
                         <button
                             type="button"
                             class="danger"

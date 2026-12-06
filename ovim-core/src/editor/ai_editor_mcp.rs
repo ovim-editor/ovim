@@ -149,7 +149,7 @@ impl Editor {
             "tools/list" => {
                 let mut tools = self.ai_state.tool_registry.editor_bridge_tools().map(|(tool, operation)| {
                     json!({"name":tool.name, "description":tool.description, "inputSchema":bridge_schema(tool, operation),
-                        "annotations":{"readOnlyHint":matches!(operation, EditorBridgeTool::Context | EditorBridgeTool::ReadDiff), "destructiveHint":false, "openWorldHint":false}})
+                        "annotations":{"readOnlyHint":matches!(operation, EditorBridgeTool::Context | EditorBridgeTool::ReadDiff | EditorBridgeTool::DebugState | EditorBridgeTool::DebugEval), "destructiveHint":false, "openWorldHint":false}})
                 }).collect::<Vec<_>>();
                 tools.sort_by_key(|tool| tool["name"].as_str().unwrap_or_default().to_owned());
                 Ok(json!({"tools":tools}))
@@ -195,7 +195,7 @@ impl Editor {
         // A walkthrough owns navigation until the user finishes or dismisses it.
         if !matches!(
             operation,
-            EditorBridgeTool::Context | EditorBridgeTool::ReadDiff
+            EditorBridgeTool::Context | EditorBridgeTool::ReadDiff | EditorBridgeTool::DebugState
         ) && self.ai_chat_has_pending_code_explanation()
         {
             let _ = response.send(tool_reply(
@@ -290,6 +290,14 @@ impl Editor {
                 };
                 self.execute_show_custom_diff_tool(&call)
             }
+            EditorBridgeTool::DebugState
+            | EditorBridgeTool::DebugBreakpoint
+            | EditorBridgeTool::DebugStart
+            | EditorBridgeTool::DebugStop
+            | EditorBridgeTool::DebugStep
+            | EditorBridgeTool::DebugEval
+            | EditorBridgeTool::DebugSetVariable
+            | EditorBridgeTool::DebugReload => self.execute_debug_tool(name, &args),
         };
         let _ = response.send(tool_reply(rpc_id, result));
     }
@@ -634,6 +642,14 @@ mod tests {
                 .map(|tool| tool["name"].as_str().unwrap())
                 .collect::<Vec<_>>(),
             vec![
+                "debug_breakpoint",
+                "debug_eval",
+                "debug_reload",
+                "debug_set_variable",
+                "debug_start",
+                "debug_state",
+                "debug_step",
+                "debug_stop",
                 "explain_with_codebase",
                 "open_file",
                 "read_diff",
@@ -641,10 +657,27 @@ mod tests {
                 "workspace_context"
             ]
         );
+        let open_file_tool = tools
+            .iter()
+            .find(|tool| tool["name"] == "open_file")
+            .unwrap();
         assert_eq!(
-            tools[1]["inputSchema"]["properties"]["create"]["const"],
+            open_file_tool["inputSchema"]["properties"]["create"]["const"],
             false
         );
+        let debug_state_reply = request(
+            &mut editor,
+            "dbg-state",
+            "tools/call",
+            json!({"name": "debug_state", "arguments": {}}),
+        )
+        .await
+        .unwrap();
+        assert_ne!(debug_state_reply["result"]["isError"], true);
+        assert!(debug_state_reply["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Debug Session: inactive"));
         for params in [
             json!({"name":"send_keys", "arguments":{"keys":":q!"}}),
             json!({"name":"open_file", "arguments":{"path":"new.rs", "create":true}}),

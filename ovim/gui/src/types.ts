@@ -412,6 +412,8 @@ export interface GuiDebugPanel {
     running: boolean;
     reason?: string;
     executionLine?: number;
+    supportsRestartFrame?: boolean;
+    supportsRedefineClasses?: boolean;
     stack: Array<{
         name: string;
         file: string;

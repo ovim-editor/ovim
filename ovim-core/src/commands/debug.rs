@@ -6,7 +6,7 @@ use crate::command_result::{err, ok, ok_silent, CommandResult};
 use crate::dap::PendingDebugAction;
 use crate::editor::{BreakpointExtra, Editor};
 
-const DEBUG_USAGE: &str = "Usage: :debug [start [cmd]|run|last|config|stop|continue|next|stepin|stepout|breakpoint|panels|console|reload]";
+const DEBUG_USAGE: &str = "Usage: :debug [start [cmd]|run|last|config|stop|continue|pause|next|stepin|stepout|drop|breakpoint|panels|console|reload]";
 
 fn step(editor: &mut Editor, action: PendingDebugAction, message: &'static str) -> CommandResult {
     editor.dap_manager_mut().queue(action);
@@ -43,6 +43,8 @@ pub(super) fn debug(editor: &mut Editor, ex: &Ex) -> CommandResult {
         "next" | "n" | "step" => step(editor, PendingDebugAction::StepOver, "Step over"),
         "stepin" | "si" => step(editor, PendingDebugAction::StepIn, "Step in"),
         "stepout" | "so" => step(editor, PendingDebugAction::StepOut, "Step out"),
+        "pause" => pause(editor, ex),
+        "drop" | "dropframe" | "restartframe" => restart_frame(editor, ex),
         "reload" | "hcr" => reload(editor, ex),
         "stop" if editor.launch_stop() => ok("Stopping"),
         "stop" => ok_silent(),
@@ -268,6 +270,53 @@ pub(super) fn reload(editor: &mut Editor, ex: &Ex) -> CommandResult {
     ok("Reloading modified classes...")
 }
 
+/// `:DebugPause`: suspend a running debuggee thread via standard DAP `pause`.
+pub(super) fn pause(editor: &mut Editor, _ex: &Ex) -> CommandResult {
+    if !editor.dap_manager().is_active() {
+        return err("No active debug session");
+    }
+    if !editor.debug_state().is_running {
+        return ok("Debugger is already paused");
+    }
+    editor.dap_manager_mut().queue(PendingDebugAction::Pause);
+    ok("Pausing debuggee...")
+}
+
+/// `:DebugRestartFrame [frame_index]`: unwind and re-enter a stack frame via
+/// standard DAP `restartFrame` (Drop Frame, gated on `supportsRestartFrame`).
+pub(super) fn restart_frame(editor: &mut Editor, ex: &Ex) -> CommandResult {
+    if !editor.dap_manager().is_active() {
+        return err("No active debug session");
+    }
+    if !editor.is_debug_stopped() {
+        return err("Not stopped at a breakpoint");
+    }
+    if editor.dap_manager().supports_restart_frame() != Some(true) {
+        return err("Active debug adapter does not support Drop Frame (restartFrame)");
+    }
+    let arg = ex.args.trim();
+    let frame_index = if arg.is_empty() || matches!(arg, "drop" | "dropframe" | "restartframe") {
+        None
+    } else {
+        match arg.parse::<usize>() {
+            Ok(idx) => {
+                if idx >= editor.debug_state().stack_frames.len() {
+                    return err(format!(
+                        "Frame index {idx} out of range (available frames: {})",
+                        editor.debug_state().stack_frames.len()
+                    ));
+                }
+                Some(idx)
+            }
+            Err(_) => return err("Usage: :DebugRestartFrame [frame_index]"),
+        }
+    };
+    editor
+        .dap_manager_mut()
+        .queue(PendingDebugAction::RestartFrame { frame_index });
+    ok("Restarting stack frame...")
+}
+
 #[cfg(test)]
 mod tests {
     use crate::command_result::CommandResult;
@@ -303,6 +352,18 @@ mod tests {
         );
         expect_error(
             execute_command(&mut editor, "debug hcr"),
+            "No active debug session",
+        );
+        expect_error(
+            execute_command(&mut editor, "DebugPause"),
+            "No active debug session",
+        );
+        expect_error(
+            execute_command(&mut editor, "DebugRestartFrame"),
+            "No active debug session",
+        );
+        expect_error(
+            execute_command(&mut editor, "debug drop"),
             "No active debug session",
         );
     }

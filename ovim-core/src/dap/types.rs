@@ -53,6 +53,21 @@ pub struct DapStackFrame {
     pub line: u64,
     #[serde(default)]
     pub column: u64,
+    /// Whether standard DAP `restartFrame` (Drop Frame) can restart this frame.
+    #[serde(default)]
+    pub can_restart: Option<bool>,
+}
+
+/// One target returned by standard DAP `stepInTargets`.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DapStepInTarget {
+    pub id: u64,
+    pub label: String,
+    #[serde(default)]
+    pub line: Option<u64>,
+    #[serde(default)]
+    pub column: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -103,6 +118,12 @@ pub struct DapCapabilities {
     /// (`redefineClasses` request, e.g. JVM JDWP debug adapters).
     #[serde(default)]
     pub supports_redefine_classes: bool,
+    /// Standard DAP capability: adapter supports `restartFrame` (Drop Frame).
+    #[serde(default)]
+    pub supports_restart_frame: bool,
+    /// Standard DAP capability: adapter supports `stepInTargets` (Smart Step Into).
+    #[serde(default)]
+    pub supports_step_in_targets_request: bool,
     /// Checkboxes the client may show for "break on exceptions".
     #[serde(default)]
     pub exception_breakpoint_filters: Vec<DapExceptionFilter>,
@@ -161,6 +182,10 @@ pub struct DapRedefineClassesResult {
     pub not_loaded_classes: Vec<String>,
     #[serde(default)]
     pub failed_classes: Vec<String>,
+    /// True when the currently paused stack frame belongs to a class that was
+    /// just redefined, suggesting `restartFrame` to re-enter the updated method.
+    #[serde(default)]
+    pub active_frame_obsolete: bool,
     #[serde(default)]
     pub message: Option<String>,
 }
@@ -193,13 +218,27 @@ mod tests {
             "supportsSetVariable": true,
             "supportsRedefineClasses": true,
             "supportsHitConditionalBreakpoints": true,
-            "supportsLogPoints": true
+            "supportsLogPoints": true,
+            "supportsRestartFrame": true,
+            "supportsStepInTargetsRequest": true
         }))
         .unwrap();
         assert!(caps.supports_set_variable);
         assert!(caps.supports_redefine_classes);
         assert!(caps.supports_hit_conditional_breakpoints);
         assert!(caps.supports_log_points);
+        assert!(caps.supports_restart_frame);
+        assert!(caps.supports_step_in_targets_request);
+
+        let target: DapStepInTarget = serde_json::from_value(serde_json::json!({
+            "id": 2,
+            "label": "helper()",
+            "line": 14,
+            "column": 18
+        }))
+        .unwrap();
+        assert_eq!(target.id, 2);
+        assert_eq!(target.label, "helper()");
 
         let set_var: DapSetVariableResult = serde_json::from_value(serde_json::json!({
             "value": "42",
@@ -225,9 +264,11 @@ mod tests {
         let hyperion_hcr: DapRedefineClassesResult = serde_json::from_value(serde_json::json!({
             "changedClasses": ["com.example.Service"],
             "notLoadedClasses": ["com.example.Unused"],
+            "activeFrameObsolete": true,
             "message": "Hot Code Replace reloaded 1 class(es)"
         }))
         .unwrap();
+        assert!(hyperion_hcr.active_frame_obsolete);
         assert_eq!(
             hyperion_hcr.reloaded_classes,
             vec!["com.example.Service".to_string()]

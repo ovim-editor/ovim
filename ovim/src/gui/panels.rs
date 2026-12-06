@@ -873,6 +873,8 @@ pub(super) fn debug_panel(editor: &Editor) -> Option<GuiDebugPanel> {
         rows: gui_debug_rows(editor),
         reason: debug.stop_reason.clone(),
         execution_line: debug.execution_line,
+        supports_restart_frame: editor.dap_manager().supports_restart_frame() == Some(true),
+        supports_redefine_classes: editor.dap_manager().supports_redefine_classes() == Some(true),
         stack: debug
             .stack_frames
             .iter()

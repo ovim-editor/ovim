@@ -100,6 +100,16 @@ pub enum DapCommand {
         thread_id: u64,
         epoch: u64,
     },
+    /// Standard DAP `pause`: suspend a running debuggee thread.
+    Pause {
+        thread_id: u64,
+        epoch: u64,
+    },
+    /// Standard DAP `restartFrame` (Drop Frame): unwind and re-enter a frame.
+    RestartFrame {
+        frame_id: u64,
+        epoch: u64,
+    },
     FetchState(StateFetch),
     SelectFrame {
         epoch: u64,
@@ -152,6 +162,11 @@ pub enum DapCommand {
     RedefineClassesSync {
         source_files: Vec<String>,
         reply: std::sync::mpsc::SyncSender<Result<DapRedefineClassesResult, String>>,
+    },
+    /// Synchronous `restartFrame` with direct reply channel (used by AI debug tools).
+    RestartFrameSync {
+        frame_id: u64,
+        reply: std::sync::mpsc::SyncSender<Result<(), String>>,
     },
 }
 
@@ -220,6 +235,14 @@ pub enum DapResult {
     },
     ClassesRedefined {
         result: Result<DapRedefineClassesResult, String>,
+    },
+    Paused {
+        epoch: u64,
+        error: Option<String>,
+    },
+    FrameRestarted {
+        epoch: u64,
+        error: Option<String>,
     },
 }
 
@@ -495,6 +518,18 @@ async fn run_command(client: &DebugAdapterClient, command: DapCommand, out: &Rep
             let error = result.err().map(|e| e.to_string());
             out.result(DapResult::Resumed { kind, epoch, error }).await;
         }
+        DapCommand::Pause { thread_id, epoch } => {
+            let error = client.pause(thread_id).await.err().map(|e| e.to_string());
+            out.result(DapResult::Paused { epoch, error }).await;
+        }
+        DapCommand::RestartFrame { frame_id, epoch } => {
+            let error = client
+                .restart_frame(frame_id)
+                .await
+                .err()
+                .map(|e| e.to_string());
+            out.result(DapResult::FrameRestarted { epoch, error }).await;
+        }
         DapCommand::FetchState(fetch) => fetch_state(client, out, fetch).await,
         DapCommand::SelectFrame {
             epoch,
@@ -591,6 +626,13 @@ async fn run_command(client: &DebugAdapterClient, command: DapCommand, out: &Rep
         } => {
             let result = client
                 .redefine_classes(&source_files)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = reply.send(result);
+        }
+        DapCommand::RestartFrameSync { frame_id, reply } => {
+            let result = client
+                .restart_frame(frame_id)
                 .await
                 .map_err(|e| e.to_string());
             let _ = reply.send(result);

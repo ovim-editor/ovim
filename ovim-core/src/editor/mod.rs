@@ -343,6 +343,10 @@ pub struct EditorOptions {
     /// when the debug adapter advertises `supportsRedefineClasses` (default: true).
     /// `:set nodebug_auto_reload` or `vim.opt.debug_auto_reload = false` turns it off.
     pub debug_auto_reload: bool,
+    /// Render live local variable values inline at end-of-line while paused in the
+    /// debugger (default: true). `:set nodebug_inline_values` or
+    /// `vim.opt.debug_inline_values = false` turns it off.
+    pub debug_inline_values: bool,
 }
 
 impl Default for EditorOptions {
@@ -385,6 +389,7 @@ impl Default for EditorOptions {
             foldcolumn: 1,
             foldcolumn_auto: true,
             debug_auto_reload: true,
+            debug_inline_values: true,
         }
     }
 }

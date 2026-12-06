@@ -104,9 +104,11 @@ impl Editor {
             };
             let _ = writeln!(
                 out,
-                "Capabilities: setVariable={}, redefineClasses={}, logPoints={}, hitConditions={}",
+                "Capabilities: setVariable={}, redefineClasses={}, restartFrame={}, stepInTargets={}, logPoints={}, hitConditions={}",
                 cap_label(mgr.supports_set_variable()),
                 cap_label(mgr.supports_redefine_classes()),
+                cap_label(mgr.supports_restart_frame()),
+                cap_label(mgr.supports_step_in_targets()),
                 cap_label(mgr.supports_log_points()),
                 cap_label(mgr.supports_hit_conditions()),
             );
@@ -451,6 +453,38 @@ impl Editor {
             "continue" => {
                 self.dap_manager.queue(PendingDebugAction::Continue);
             }
+            "pause" => {
+                if self.is_debug_stopped() {
+                    return ToolResult::Success(self.format_debug_state_snapshot(25));
+                }
+                self.dap_manager.queue(PendingDebugAction::Pause);
+            }
+            "restart_frame" => {
+                if !self.is_debug_stopped() {
+                    return ToolResult::Error("Debugger is not currently stopped.".to_string());
+                }
+                if self.dap_manager.supports_restart_frame() != Some(true) {
+                    return ToolResult::Error(
+                        "Active debug adapter does not support restartFrame (Drop Frame)."
+                            .to_string(),
+                    );
+                }
+                let frame_index = match args.get("frame_index").and_then(|v| v.as_u64()) {
+                    Some(idx) => {
+                        let idx = idx as usize;
+                        if idx >= self.dap_manager.state.stack_frames.len() {
+                            return ToolResult::Error(format!(
+                                "frame_index {idx} out of range (available frames: {})",
+                                self.dap_manager.state.stack_frames.len()
+                            ));
+                        }
+                        Some(idx)
+                    }
+                    None => None,
+                };
+                self.dap_manager
+                    .queue(PendingDebugAction::RestartFrame { frame_index });
+            }
             "step_over" => {
                 if !self.is_debug_stopped() {
                     return ToolResult::Error("Debugger is not currently stopped.".to_string());
@@ -641,6 +675,7 @@ impl Editor {
                 }
                 self.dap_manager.queue(PendingDebugAction::RefreshWatches);
                 self.run_pending_debug_actions();
+                self.refresh_debug_inline_values();
                 self.mark_dirty();
                 let summary = match &updated.type_ {
                     Some(ty) if !ty.is_empty() => format!("{name} ({ty}) = {}", updated.value),
@@ -716,6 +751,46 @@ impl Editor {
                         "Failed classes: {}",
                         outcome.failed_classes.join(", ")
                     ));
+                }
+                if outcome.active_frame_obsolete {
+                    lines.push(
+                        "Active frame is obsolete (call debug_step with action='restart_frame' or pass restart_frame=true to re-enter updated code)."
+                            .to_string(),
+                    );
+                }
+                let want_restart = args
+                    .get("restart_frame")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if want_restart && self.is_debug_stopped() {
+                    if self.dap_manager.supports_restart_frame() == Some(true) {
+                        if let Some(frame_id) = self.selected_frame_id() {
+                            match self
+                                .dap_manager
+                                .restart_frame_sync(frame_id, SYNC_EVAL_TIMEOUT)
+                            {
+                                Ok(()) => {
+                                    self.dap_manager.state.stack_frames.clear();
+                                    self.dap_manager.state.scopes.clear();
+                                    self.dap_manager.state.variables.clear();
+                                    self.dap_manager.state.is_running = true;
+                                    self.wait_for_stop_or_end(Duration::from_millis(1500));
+                                    lines.push(
+                                        "Restarted stack frame (re-entered updated method)."
+                                            .to_string(),
+                                    );
+                                }
+                                Err(err) => {
+                                    lines.push(format!("restartFrame failed: {err}"));
+                                }
+                            }
+                        }
+                    } else {
+                        lines.push(
+                            "Skipped restart_frame: active adapter does not support restartFrame."
+                                .to_string(),
+                        );
+                    }
                 }
                 ToolResult::Success(lines.join("\n"))
             }
@@ -859,6 +934,7 @@ mod tests {
             }),
             line: 14,
             column: 1,
+            can_restart: Some(true),
         }];
         state.scopes = vec![DapScope {
             name: "Locals".to_string(),
@@ -918,5 +994,105 @@ mod tests {
                 other => panic!("{tool}: expected Error, got {other:?}"),
             }
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn inline_debug_values_render_locals_and_return_value_and_respect_option() {
+        use crate::editor::decoration::DecorationSource;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("Calc.java");
+        std::fs::write(
+            &file,
+            "class Calc {\n    int compute(int x) {\n        int y = x + 1;\n        int sum = x + y;\n        return sum;\n    }\n}\n",
+        )
+        .expect("write java file");
+
+        let mut editor = Editor::new();
+        editor.open_file(&file).expect("open file");
+        assert!(editor.options.debug_inline_values);
+
+        {
+            let state = &mut editor.dap_manager.state;
+            state.session_active = true;
+            state.is_running = false;
+            state.stopped_thread = Some(1);
+            state.execution_file = Some(file.clone());
+            state.execution_line = Some(5); // `return sum;`
+            state.scopes = vec![DapScope {
+                name: "Locals".to_string(),
+                variables_reference: 11,
+                expensive: false,
+            }];
+            state.variables.insert(
+                11,
+                vec![
+                    DapVariable {
+                        name: "x".to_string(),
+                        value: "10".to_string(),
+                        type_: Some("int".to_string()),
+                        variables_reference: 0,
+                    },
+                    DapVariable {
+                        name: "y".to_string(),
+                        value: "11".to_string(),
+                        type_: Some("int".to_string()),
+                        variables_reference: 0,
+                    },
+                    DapVariable {
+                        name: "sum".to_string(),
+                        value: "21".to_string(),
+                        type_: Some("int".to_string()),
+                        variables_reference: 0,
+                    },
+                    DapVariable {
+                        name: "<return value>".to_string(),
+                        value: "21".to_string(),
+                        type_: Some("int".to_string()),
+                        variables_reference: 0,
+                    },
+                ],
+            );
+        }
+
+        editor.refresh_debug_inline_values();
+        let debug_decs: Vec<String> = editor
+            .decorations
+            .iter_all()
+            .filter(|(_, d)| d.source == DecorationSource::DebugValue)
+            .map(|(_, d)| d.text.clone())
+            .collect();
+        assert!(
+            debug_decs
+                .iter()
+                .any(|t| t.contains("x = 10") && t.contains("y = 11")),
+            "expected inline x/y values, got: {debug_decs:?}"
+        );
+        assert!(
+            debug_decs
+                .iter()
+                .any(|t| t.contains("↩ 21") && t.contains("sum = 21")),
+            "expected return value and sum on exec line, got: {debug_decs:?}"
+        );
+
+        // Disabling via `:set nodebug_inline_values` clears all DebugValue decorations.
+        let _ = execute_command(&mut editor, "set nodebug_inline_values");
+        assert!(!editor.options.debug_inline_values);
+        assert_eq!(
+            editor
+                .decorations
+                .iter_all()
+                .filter(|(_, d)| d.source == DecorationSource::DebugValue)
+                .count(),
+            0
+        );
+
+        // Re-enabling restores them immediately.
+        let _ = execute_command(&mut editor, "set debug_inline_values");
+        assert!(editor.options.debug_inline_values);
+        assert!(editor
+            .decorations
+            .iter_all()
+            .any(|(_, d)| d.source == DecorationSource::DebugValue));
     }
 }

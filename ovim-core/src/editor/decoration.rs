@@ -80,6 +80,8 @@ pub enum DecorationSource {
     CodeLens,
     /// `⋯ N lines` marker at the end of a closed fold's header line.
     Fold,
+    /// Inline live variable values shown while stopped in the debugger.
+    DebugValue,
 }
 
 /// Visual style for a decoration, independent of ratatui.

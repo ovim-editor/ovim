@@ -169,6 +169,7 @@ impl Editor {
             count += 1;
         }
         if count > 0 {
+            self.refresh_debug_inline_values();
             self.mark_dirty();
         }
         count
@@ -668,6 +669,7 @@ impl Editor {
                 .cursor_mut()
                 .set_position(line, crate::unicode::GraphemeCol::ZERO);
             self.buffer_mut().validate_cursor_position();
+            self.refresh_debug_inline_values();
         }
     }
 
@@ -765,4 +767,198 @@ impl Editor {
         let line = self.dap_manager.state.execution_line?;
         Some((file, line))
     }
+
+    /// Recomputes end-of-line inline debug value decorations (`DecorationSource::DebugValue`)
+    /// for the active buffer from the currently selected stack frame's variables.
+    ///
+    /// Clears all `DebugValue` decorations when `debug_inline_values` is disabled,
+    /// the debugger is not stopped, or the active buffer is not the stopped file.
+    pub fn refresh_debug_inline_values(&mut self) {
+        use crate::editor::decoration::{
+            Decoration, DecorationPlacement, DecorationSource, DecorationStyle,
+        };
+        use std::collections::{HashMap, HashSet};
+
+        let rope = self.buffer().rope().clone();
+        let version = self.buffer().version() as u64;
+
+        let exec_line_1based = if self.options.debug_inline_values && self.is_debug_stopped() {
+            self.execution_line_in_current_buffer()
+        } else {
+            None
+        };
+
+        let Some(exec_line_1based) = exec_line_1based else {
+            self.decorations
+                .replace_source(DecorationSource::DebugValue, Vec::new(), &rope);
+            return;
+        };
+
+        // Gather variables from the selected frame's scopes (first scope wins on name clash).
+        let mut vars_by_name: HashMap<String, String> = HashMap::new();
+        let mut return_value: Option<String> = None;
+        for scope in &self.dap_manager.state.scopes {
+            if let Some(vars) = self
+                .dap_manager
+                .state
+                .variables
+                .get(&scope.variables_reference)
+            {
+                for var in vars {
+                    if var.name == "<return value>" {
+                        if return_value.is_none() {
+                            return_value = Some(var.value.clone());
+                        }
+                        continue;
+                    }
+                    if var.name.starts_with('<') || var.name == "this" {
+                        continue;
+                    }
+                    vars_by_name
+                        .entry(var.name.clone())
+                        .or_insert_with(|| var.value.clone());
+                }
+            }
+        }
+
+        if vars_by_name.is_empty() && return_value.is_none() {
+            self.decorations
+                .replace_source(DecorationSource::DebugValue, Vec::new(), &rope);
+            return;
+        }
+
+        let total_lines = rope.len_lines();
+        let exec_line =
+            (exec_line_1based.saturating_sub(1) as usize).min(total_lines.saturating_sub(1));
+        let start_line = exec_line.saturating_sub(80);
+        let style = DecorationStyle::new(crate::color::Color::Gray).with_italic();
+
+        let mut decorations = Vec::new();
+        for line_idx in start_line..=exec_line {
+            let line_text = rope.line(line_idx).to_string();
+            let trimmed = line_text.trim_start();
+            let is_comment = trimmed.starts_with("//")
+                || trimmed.starts_with("/*")
+                || trimmed.starts_with('*')
+                || trimmed.starts_with('#');
+
+            let mut entries: Vec<String> = Vec::new();
+            if line_idx == exec_line {
+                if let Some(ref ret) = return_value {
+                    entries.push(format!("↩ {}", truncate_inline_debug_value(ret, 40)));
+                }
+            }
+
+            if !is_comment && !vars_by_name.is_empty() {
+                let mut seen: HashSet<&str> = HashSet::new();
+                for ident in extract_line_identifiers(&line_text) {
+                    if seen.insert(ident) {
+                        if let Some(val) = vars_by_name.get(ident) {
+                            entries.push(format!(
+                                "{ident} = {}",
+                                truncate_inline_debug_value(val, 36)
+                            ));
+                            if entries.len() >= 4 {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if entries.is_empty() {
+                continue;
+            }
+
+            let mut text = format!("  // {}", entries.join(", "));
+            if text.chars().count() > 96 {
+                text = format!("{}…", text.chars().take(95).collect::<String>());
+            }
+            decorations.push(Decoration {
+                placement: DecorationPlacement::EndOfLine {
+                    char_offset: rope.line_to_char(line_idx),
+                },
+                source: DecorationSource::DebugValue,
+                display_width: crate::display::display_width(&text, 1),
+                text,
+                style: style.clone(),
+                priority: 20,
+                source_version: version,
+            });
+        }
+
+        self.decorations
+            .replace_source(DecorationSource::DebugValue, decorations, &rope);
+    }
+}
+
+fn truncate_inline_debug_value(val: &str, max_chars: usize) -> String {
+    let single_line: String = val
+        .chars()
+        .map(|c| {
+            if matches!(c, '\n' | '\r' | '\t') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    if single_line.chars().count() <= max_chars {
+        single_line
+    } else {
+        format!(
+            "{}…",
+            single_line
+                .chars()
+                .take(max_chars.saturating_sub(1))
+                .collect::<String>()
+        )
+    }
+}
+
+fn extract_line_identifiers(line: &str) -> Vec<&str> {
+    let bytes = line.as_bytes();
+    let mut idents = Vec::new();
+    let mut i = 0;
+    let mut in_string: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(quote) = in_string {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == quote {
+                in_string = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            in_string = Some(b);
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            break;
+        }
+        if b.is_ascii_alphabetic() || b == b'_' || b == b'$' {
+            let start = i;
+            i += 1;
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
+            {
+                i += 1;
+            }
+            // Skip member accesses like `foo.bar` for `bar` so we don't confuse field names
+            // with locals of the same name.
+            if start > 0 && bytes[start - 1] == b'.' {
+                continue;
+            }
+            idents.push(&line[start..i]);
+        } else {
+            i += 1;
+        }
+    }
+    idents
 }

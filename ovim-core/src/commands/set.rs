@@ -129,6 +129,15 @@ const BOOL_OPTIONS: &[BoolOption] = &[
         get: |e| e.options.debug_auto_reload,
         set: |e, v| e.options.debug_auto_reload = v,
     },
+    BoolOption {
+        name: "debug_inline_values",
+        alias: "debuginlinevalues",
+        get: |e| e.options.debug_inline_values,
+        set: |e, v| {
+            e.options.debug_inline_values = v;
+            e.refresh_debug_inline_values();
+        },
+    },
 ];
 
 fn ok(message: Option<String>) -> CommandResult {

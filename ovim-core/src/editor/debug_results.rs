@@ -153,7 +153,7 @@ impl Editor {
             },
             DapResult::ClassesRedefined { result } => match result {
                 Ok(outcome) => {
-                    let message = outcome.message.unwrap_or_else(|| {
+                    let mut message = outcome.message.unwrap_or_else(|| {
                         if outcome.reloaded_classes.is_empty() {
                             "Hot Code Replace: no modified classes found".to_string()
                         } else {
@@ -163,6 +163,15 @@ impl Editor {
                             )
                         }
                     });
+                    if outcome.active_frame_obsolete
+                        && self.dap_manager.supports_restart_frame() == Some(true)
+                        && !message.contains("restartFrame")
+                        && !message.contains("DebugRestartFrame")
+                    {
+                        message.push_str(
+                            " (active frame obsolete — run :DebugRestartFrame to re-enter)",
+                        );
+                    }
                     self.dap_manager.log_console(message.clone());
                     self.set_status_message(message);
                     self.mark_dirty();
@@ -173,6 +182,22 @@ impl Editor {
                     self.set_status_message(message);
                 }
             },
+            DapResult::Paused { epoch, error } => {
+                if let Some(error) = error {
+                    if self.dap_manager.is_current(epoch) {
+                        self.set_status_message(format!("Debug pause failed: {error}"));
+                    }
+                }
+            }
+            DapResult::FrameRestarted { epoch, error } => {
+                if let Some(error) = error {
+                    if self.dap_manager.is_current(epoch) {
+                        self.set_status_message(format!("Drop frame failed: {error}"));
+                    }
+                } else if self.dap_manager.is_current(epoch) {
+                    self.set_status_message("Frame restarted (re-entering method)");
+                }
+            }
         }
     }
 }

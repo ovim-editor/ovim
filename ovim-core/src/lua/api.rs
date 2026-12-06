@@ -398,6 +398,11 @@ fn create_opt_table(lua: &Lua, bridge: EditorBridge) -> Result<Table<'_>> {
                     mlua::Value::Boolean(false) => "set nodebug_auto_reload".to_string(),
                     _ => return Err(mlua::Error::external("debug_auto_reload must be boolean")),
                 },
+                "debug_inline_values" | "debuginlinevalues" => match value {
+                    mlua::Value::Boolean(true) => "set debug_inline_values".to_string(),
+                    mlua::Value::Boolean(false) => "set nodebug_inline_values".to_string(),
+                    _ => return Err(mlua::Error::external("debug_inline_values must be boolean")),
+                },
                 "filetreereveal" => match value {
                     mlua::Value::Boolean(true) => "set filetreereveal".to_string(),
                     mlua::Value::Boolean(false) => "set nofiletreereveal".to_string(),

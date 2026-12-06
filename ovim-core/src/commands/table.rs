@@ -489,6 +489,12 @@ pub(crate) static COMMANDS: &[ExCommand] = &[
     ex(&["DebugCondition"], debug::condition).args(A::Rest),
     ex(&["DebugSetVar"], debug::set_var).args(A::Rest),
     ex(&["DebugReload"], debug::reload),
+    ex(&["DebugPause"], debug::pause),
+    ex(
+        &["DebugRestartFrame", "DebugDropFrame"],
+        debug::restart_frame,
+    )
+    .args(A::Text),
     // ---- sessions, workflows, AI ----
     ex(&["ai"], session::ai).args(A::Text),
     ex(&["workflow"], session::workflow).args(A::Text),
@@ -744,6 +750,9 @@ mod tests {
         ("DebugCondition", "DebugCondition"),
         ("DebugSetVar", "DebugSetVar"),
         ("DebugReload", "DebugReload"),
+        ("DebugPause", "DebugPause"),
+        ("DebugRestartFrame", "DebugRestartFrame"),
+        ("DebugDropFrame", "DebugRestartFrame"),
         ("f", "file"),
         ("file", "file"),
         ("pwd", "pwd"),

@@ -92,6 +92,13 @@ pub enum PendingDebugAction {
     StepIn,
     /// Step out.
     StepOut,
+    /// Pause a running debuggee thread (standard DAP `pause`).
+    Pause,
+    /// Unwind and re-enter a stack frame (standard DAP `restartFrame`).
+    RestartFrame {
+        /// Optional 0-based stack frame index; defaults to the currently selected frame.
+        frame_index: Option<usize>,
+    },
     /// Fetch stack trace + scopes + variables for the stopped thread.
     FetchState,
     /// Configure the session once the adapter is initialized: send `attach`
@@ -297,6 +304,36 @@ impl DapManager {
             A::StepOver => self.resume(ResumeKind::StepOver),
             A::StepIn => self.resume(ResumeKind::StepIn),
             A::StepOut => self.resume(ResumeKind::StepOut),
+            A::Pause => {
+                let thread_id = self
+                    .state
+                    .stopped_thread
+                    .or_else(|| self.state.threads.first().map(|t| t.id))
+                    .unwrap_or(1);
+                self.epoch += 1;
+                self.send(DapCommand::Pause {
+                    thread_id,
+                    epoch: self.epoch,
+                })
+                .err()
+                .map(|e| format!("Debug pause failed: {e}"))
+            }
+            A::RestartFrame { frame_index } => {
+                let frame_id = match frame_index {
+                    Some(idx) => self.state.stack_frames.get(idx).map(|f| f.id),
+                    None => self.selected_frame_id(),
+                };
+                let Some(frame_id) = frame_id else {
+                    return Some("Drop frame failed: no stack frame selected".to_string());
+                };
+                self.epoch += 1;
+                self.send(DapCommand::RestartFrame {
+                    frame_id,
+                    epoch: self.epoch,
+                })
+                .err()
+                .map(|e| format!("Drop frame failed: {e}"))
+            }
             A::Attach => {
                 self.configure();
                 None
@@ -701,6 +738,16 @@ impl DapManager {
             .map(|c| c.supports_redefine_classes)
     }
 
+    pub fn supports_restart_frame(&self) -> Option<bool> {
+        self.capabilities.as_ref().map(|c| c.supports_restart_frame)
+    }
+
+    pub fn supports_step_in_targets(&self) -> Option<bool> {
+        self.capabilities
+            .as_ref()
+            .map(|c| c.supports_step_in_targets_request)
+    }
+
     /// Synchronously evaluate an expression against the active debug session.
     pub fn evaluate_sync(
         &self,
@@ -753,6 +800,22 @@ impl DapManager {
         .map_err(str::to_string)?;
         rx.recv_timeout(timeout)
             .map_err(|_| "redefineClasses request timed out".to_string())?
+    }
+
+    /// Synchronously unwind and re-enter a stack frame via standard DAP `restartFrame`.
+    pub fn restart_frame_sync(
+        &self,
+        frame_id: u64,
+        timeout: std::time::Duration,
+    ) -> Result<(), String> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        self.send(DapCommand::RestartFrameSync {
+            frame_id,
+            reply: tx,
+        })
+        .map_err(str::to_string)?;
+        rx.recv_timeout(timeout)
+            .map_err(|_| "restartFrame request timed out".to_string())?
     }
 
     /// Takes in what the session task has reported since the last call:
