@@ -520,25 +520,25 @@ fn test_50_percent() {
         "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10",
     );
 
-    test.keys("50%"); // Go to 50% of file
+    test.keys("50%"); // Go to 50% of file (line 5, 0-indexed line 4)
 
     assert_eq!(
         test.buffer_content(),
         "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\n"
     );
 
-    test.assert_cursor(0, 0);
+    test.assert_cursor(4, 0);
 }
 
 #[test]
 fn test_100_percent() {
     let mut test = EditorTest::new("line 1\nline 2\nline 3");
 
-    test.keys("100%"); // Go to 100% (last line)
+    test.keys("100%"); // Go to 100% (last line, 0-indexed line 2)
 
     assert_eq!(test.buffer_content(), "line 1\nline 2\nline 3\n");
 
-    test.assert_cursor(0, 0);
+    test.assert_cursor(2, 0);
 }
 
 #[test]
@@ -546,11 +546,11 @@ fn test_1_percent() {
     let mut test = EditorTest::new("line 1\nline 2\nline 3");
 
     test.keys("G") // Last line
-        .keys("1%"); // Go to 1% (first line)
+        .keys("1%"); // Go to 1% (first line, 0-indexed line 0)
 
     assert_eq!(test.buffer_content(), "line 1\nline 2\nline 3\n");
 
-    test.assert_cursor(2, 0);
+    test.assert_cursor(0, 0);
 }
 
 // ============================================================================
