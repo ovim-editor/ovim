@@ -1119,18 +1119,39 @@ impl Editor {
                         .and_then(|v| v.as_u64())
                         .unwrap_or(0);
                     let _ = writeln!(out, "  Loaded classes: {loaded}");
-                    if let Some(classes) = val.get("classes").and_then(|v| v.as_array()) {
+                    if let Some(classes) = val
+                        .get("loadedClasses")
+                        .or_else(|| val.get("classes"))
+                        .and_then(|v| v.as_array())
+                    {
                         for cls in classes.iter().take(limit.unwrap_or(25)) {
-                            let name = cls.get("name").and_then(|v| v.as_str()).unwrap_or("?");
+                            let name = cls
+                                .as_str()
+                                .or_else(|| cls.get("name").and_then(|v| v.as_str()))
+                                .unwrap_or("?");
                             let _ = writeln!(out, "    - {name}");
                         }
                     }
-                    if let Some(threads) = val.get("threads").and_then(|v| v.as_array()) {
-                        let _ = writeln!(out, "  Threads ({}):", threads.len());
-                        for t in threads.iter().take(30) {
-                            let name = t.get("name").and_then(|v| v.as_str()).unwrap_or("?");
-                            let status = t.get("status").and_then(|v| v.as_str()).unwrap_or("?");
-                            let _ = writeln!(out, "    - {name} [{status}]");
+                    let threads_arr = val
+                        .get("threads")
+                        .and_then(|v| v.as_array())
+                        .filter(|a| !a.is_empty())
+                        .or_else(|| val.get("contendedThreads").and_then(|v| v.as_array()));
+                    let thread_count = val
+                        .get("threadCount")
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as usize)
+                        .or_else(|| threads_arr.map(|a| a.len()))
+                        .unwrap_or(0);
+                    if thread_count > 0 || threads_arr.is_some_and(|a| !a.is_empty()) {
+                        let _ = writeln!(out, "  Threads ({thread_count}):");
+                        if let Some(threads) = threads_arr {
+                            for t in threads.iter().take(30) {
+                                let name = t.get("name").and_then(|v| v.as_str()).unwrap_or("?");
+                                let status =
+                                    t.get("status").and_then(|v| v.as_str()).unwrap_or("?");
+                                let _ = writeln!(out, "    - {name} [{status}]");
+                            }
                         }
                     }
                     if let Some(deadlocks) = val.get("deadlocks").and_then(|v| v.as_array()) {
@@ -1269,9 +1290,14 @@ impl Editor {
                         .and_then(|v| v.as_u64())
                         .unwrap_or(0);
                     let thread_count = val
-                        .get("threads")
-                        .and_then(|v| v.as_array())
-                        .map(|a| a.len())
+                        .get("threadCount")
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as usize)
+                        .or_else(|| {
+                            val.get("threads")
+                                .and_then(|v| v.as_array())
+                                .map(|a| a.len())
+                        })
                         .unwrap_or(0);
                     let deadlocks = val
                         .get("deadlocks")
