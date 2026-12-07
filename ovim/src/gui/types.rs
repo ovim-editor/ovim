@@ -697,11 +697,22 @@ pub struct GuiDebugPanel {
     pub execution_line: Option<u64>,
     pub supports_restart_frame: bool,
     pub supports_redefine_classes: bool,
+    pub supports_data_breakpoints: bool,
+    pub supports_step_in_targets: bool,
+    pub deadlocks: Vec<String>,
+    pub step_in_targets: Vec<GuiDebugStepInTarget>,
     pub stack: Vec<GuiDebugFrame>,
-    /// Variables, watches, breakpoints and exception filters (everything
-    /// but the call stack), with `index` addressing the TUI panel's row list.
+    /// Variables, watches, watchpoints, breakpoints and exception filters
+    /// (everything but the call stack), with `index` addressing the TUI panel's row list.
     pub rows: Vec<GuiDebugRow>,
     pub output: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuiDebugStepInTarget {
+    pub id: u64,
+    pub label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

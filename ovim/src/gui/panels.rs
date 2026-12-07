@@ -847,6 +847,9 @@ pub(super) fn gui_debug_rows(editor: &Editor) -> Vec<GuiDebugRow> {
                     selected = *is_selected;
                     ("thread", false, false, None, false)
                 }
+                RowKind::Watchpoint { verified, .. } => {
+                    ("watchpoint", false, false, Some(*verified), false)
+                }
             };
             Some(GuiDebugRow {
                 index,
@@ -875,6 +878,22 @@ pub(super) fn debug_panel(editor: &Editor) -> Option<GuiDebugPanel> {
         execution_line: debug.execution_line,
         supports_restart_frame: editor.dap_manager().supports_restart_frame() == Some(true),
         supports_redefine_classes: editor.dap_manager().supports_redefine_classes() == Some(true),
+        supports_data_breakpoints: editor.dap_manager().supports_data_breakpoints() == Some(true),
+        supports_step_in_targets: editor.dap_manager().supports_step_in_targets() == Some(true),
+        deadlocks: debug
+            .deadlocks
+            .iter()
+            .map(|d| truncate_panel_text(&d.description, 300))
+            .collect(),
+        step_in_targets: debug
+            .step_in_targets
+            .iter()
+            .take(12)
+            .map(|t| GuiDebugStepInTarget {
+                id: t.id,
+                label: truncate_panel_text(&t.label, 80),
+            })
+            .collect(),
         stack: debug
             .stack_frames
             .iter()

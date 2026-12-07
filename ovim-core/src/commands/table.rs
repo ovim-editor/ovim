@@ -495,6 +495,13 @@ pub(crate) static COMMANDS: &[ExCommand] = &[
         debug::restart_frame,
     )
     .args(A::Text),
+    ex(&["DebugRunToCursor", "DebugUntil"], debug::run_to_cursor),
+    ex(
+        &["DebugStepInTarget", "DebugSmartStep"],
+        debug::step_in_target,
+    )
+    .args(A::Rest),
+    ex(&["DebugWatchpoint", "DebugWP"], debug::watchpoint).args(A::Rest),
     // ---- sessions, workflows, AI ----
     ex(&["ai"], session::ai).args(A::Text),
     ex(&["workflow"], session::workflow).args(A::Text),
@@ -753,6 +760,12 @@ mod tests {
         ("DebugPause", "DebugPause"),
         ("DebugRestartFrame", "DebugRestartFrame"),
         ("DebugDropFrame", "DebugRestartFrame"),
+        ("DebugRunToCursor", "DebugRunToCursor"),
+        ("DebugUntil", "DebugRunToCursor"),
+        ("DebugStepInTarget", "DebugStepInTarget"),
+        ("DebugSmartStep", "DebugStepInTarget"),
+        ("DebugWatchpoint", "DebugWatchpoint"),
+        ("DebugWP", "DebugWatchpoint"),
         ("f", "file"),
         ("file", "file"),
         ("pwd", "pwd"),

@@ -48,6 +48,7 @@ pub enum ResumeKind {
     Continue,
     StepOver,
     StepIn,
+    StepInTarget(u64),
     StepOut,
 }
 
@@ -57,7 +58,7 @@ impl ResumeKind {
         match self {
             Self::Continue => "Debug continue failed",
             Self::StepOver => "Debug step failed",
-            Self::StepIn => "Debug step in failed",
+            Self::StepIn | Self::StepInTarget(_) => "Debug step in failed",
             Self::StepOut => "Debug step out failed",
         }
     }
@@ -74,6 +75,8 @@ pub struct StateFetch {
     /// Variable references the user has expanded.
     pub expanded: Vec<u64>,
     pub watches: Vec<String>,
+    /// Whether to also query standard DAP `stepInTargets` for the top frame.
+    pub fetch_step_in_targets: bool,
 }
 
 /// A request for the session task. Built on the tick from the editor's state
@@ -168,6 +171,53 @@ pub enum DapCommand {
         frame_id: u64,
         reply: std::sync::mpsc::SyncSender<Result<(), String>>,
     },
+    /// Run to cursor: set temporary breakpoint at `path:line` alongside existing
+    /// breakpoints for that file, then continue.
+    RunToCursor {
+        path: PathBuf,
+        breakpoints: Vec<DapSourceBreakpoint>,
+        thread_id: u64,
+        epoch: u64,
+    },
+    /// Fetch virtual source content via standard DAP `source`.
+    FetchSource {
+        epoch: u64,
+        source_reference: u64,
+        name: String,
+        line: u64,
+    },
+    /// Query `dataBreakpointInfo` and apply updated `setDataBreakpoints`.
+    AddWatchpoint {
+        target: String,
+        access_type: String,
+        variables_reference: Option<u64>,
+        frame_id: Option<u64>,
+        condition: Option<String>,
+        hit_condition: Option<String>,
+        existing: Vec<DapDataBreakpoint>,
+    },
+    /// Push the full list of active watchpoints via `setDataBreakpoints`.
+    SyncWatchpoints {
+        watchpoints: Vec<DapDataBreakpoint>,
+    },
+    /// Synchronous watchpoint add (used by AI debug tools).
+    AddWatchpointSync {
+        target: String,
+        access_type: String,
+        variables_reference: Option<u64>,
+        frame_id: Option<u64>,
+        condition: Option<String>,
+        hit_condition: Option<String>,
+        existing: Vec<DapDataBreakpoint>,
+        reply: std::sync::mpsc::SyncSender<
+            Result<(DapDataBreakpointInfo, Vec<DapBreakpoint>), String>,
+        >,
+    },
+    /// Synchronous watchpoint sync (used by AI debug tools).
+    SyncWatchpointsSync {
+        watchpoints: Vec<DapDataBreakpoint>,
+        reply: std::sync::mpsc::SyncSender<Result<Vec<DapBreakpoint>, String>>,
+    },
 }
 
 /// The answer to a [`DapCommand`], or part of it: loading a stop reports each
@@ -201,6 +251,29 @@ pub enum DapResult {
     Threads {
         epoch: u64,
         threads: Vec<DapThread>,
+        deadlocks: Vec<DapThreadDeadlock>,
+    },
+    StepInTargets {
+        epoch: u64,
+        frame_id: u64,
+        targets: Vec<DapStepInTarget>,
+    },
+    SourceLoaded {
+        epoch: u64,
+        source_reference: u64,
+        name: String,
+        line: u64,
+        result: Result<DapSourceContent, String>,
+    },
+    WatchpointAdded {
+        target: String,
+        access_type: String,
+        condition: Option<String>,
+        hit_condition: Option<String>,
+        result: Result<(DapDataBreakpointInfo, Vec<DapBreakpoint>), String>,
+    },
+    WatchpointsSynced {
+        result: Result<Vec<DapBreakpoint>, String>,
     },
     Scopes {
         epoch: u64,
@@ -513,6 +586,9 @@ async fn run_command(client: &DebugAdapterClient, command: DapCommand, out: &Rep
                 ResumeKind::Continue => client.continue_(thread_id).await,
                 ResumeKind::StepOver => client.next(thread_id).await,
                 ResumeKind::StepIn => client.step_in(thread_id).await,
+                ResumeKind::StepInTarget(target_id) => {
+                    client.step_in_target(thread_id, Some(target_id)).await
+                }
                 ResumeKind::StepOut => client.step_out(thread_id).await,
             };
             let error = result.err().map(|e| e.to_string());
@@ -637,7 +713,153 @@ async fn run_command(client: &DebugAdapterClient, command: DapCommand, out: &Rep
                 .map_err(|e| e.to_string());
             let _ = reply.send(result);
         }
+        DapCommand::RunToCursor {
+            path,
+            breakpoints,
+            thread_id,
+            epoch,
+        } => {
+            let source = DapSource {
+                name: path.file_name().map(|n| n.to_string_lossy().to_string()),
+                path: Some(path.to_string_lossy().to_string()),
+            };
+            let error = match client.set_breakpoints(&source, &breakpoints).await {
+                Ok(_) => client
+                    .continue_(thread_id)
+                    .await
+                    .err()
+                    .map(|e| e.to_string()),
+                Err(e) => Some(format!("failed to set temporary breakpoint: {e}")),
+            };
+            out.result(DapResult::Resumed {
+                kind: ResumeKind::Continue,
+                epoch,
+                error,
+            })
+            .await;
+        }
+        DapCommand::FetchSource {
+            epoch,
+            source_reference,
+            name,
+            line,
+        } => {
+            let result = client
+                .source(source_reference)
+                .await
+                .map_err(|e| e.to_string());
+            out.result(DapResult::SourceLoaded {
+                epoch,
+                source_reference,
+                name,
+                line,
+                result,
+            })
+            .await;
+        }
+        DapCommand::AddWatchpoint {
+            target,
+            access_type,
+            variables_reference,
+            frame_id,
+            condition,
+            hit_condition,
+            existing,
+        } => {
+            let result = add_watchpoint_via_client(
+                client,
+                &target,
+                &access_type,
+                variables_reference,
+                frame_id,
+                condition.clone(),
+                hit_condition.clone(),
+                existing,
+            )
+            .await;
+            out.result(DapResult::WatchpointAdded {
+                target,
+                access_type,
+                condition,
+                hit_condition,
+                result,
+            })
+            .await;
+        }
+        DapCommand::SyncWatchpoints { watchpoints } => {
+            let result = client
+                .set_data_breakpoints(&watchpoints)
+                .await
+                .map_err(|e| e.to_string());
+            out.result(DapResult::WatchpointsSynced { result }).await;
+        }
+        DapCommand::AddWatchpointSync {
+            target,
+            access_type,
+            variables_reference,
+            frame_id,
+            condition,
+            hit_condition,
+            existing,
+            reply,
+        } => {
+            let result = add_watchpoint_via_client(
+                client,
+                &target,
+                &access_type,
+                variables_reference,
+                frame_id,
+                condition,
+                hit_condition,
+                existing,
+            )
+            .await;
+            let _ = reply.send(result);
+        }
+        DapCommand::SyncWatchpointsSync { watchpoints, reply } => {
+            let result = client
+                .set_data_breakpoints(&watchpoints)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = reply.send(result);
+        }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn add_watchpoint_via_client(
+    client: &DebugAdapterClient,
+    target: &str,
+    access_type: &str,
+    variables_reference: Option<u64>,
+    frame_id: Option<u64>,
+    condition: Option<String>,
+    hit_condition: Option<String>,
+    mut existing: Vec<DapDataBreakpoint>,
+) -> Result<(DapDataBreakpointInfo, Vec<DapBreakpoint>), String> {
+    let info = client
+        .data_breakpoint_info(target, variables_reference, frame_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(data_id) = info.data_id.clone() else {
+        return Err(if info.description.is_empty() {
+            format!("Cannot watch '{target}': adapter returned no dataId")
+        } else {
+            info.description
+        });
+    };
+    existing.retain(|bp| bp.data_id != data_id);
+    existing.push(DapDataBreakpoint {
+        data_id,
+        access_type: Some(access_type.to_string()),
+        condition,
+        hit_condition,
+    });
+    let verified = client
+        .set_data_breakpoints(&existing)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok((info, verified))
 }
 
 /// Sends each file's breakpoints, then the exception filters. Failures stay
@@ -675,6 +897,7 @@ async fn fetch_state(client: &DebugAdapterClient, out: &Reporter, fetch: StateFe
         exception_thread,
         expanded,
         watches,
+        fetch_step_in_targets,
     } = fetch;
     let Ok(frames) = client.stack_trace(thread_id).await else {
         return;
@@ -689,10 +912,25 @@ async fn fetch_state(client: &DebugAdapterClient, out: &Reporter, fetch: StateFe
             .map(|i| i.summary());
         out.result(DapResult::Exception { epoch, summary }).await;
     }
-    if let Ok(threads) = client.threads().await {
-        out.result(DapResult::Threads { epoch, threads }).await;
+    if let Ok(response) = client.threads().await {
+        out.result(DapResult::Threads {
+            epoch,
+            threads: response.threads,
+            deadlocks: response.deadlocks,
+        })
+        .await;
     }
     let Some(frame_id) = top_frame else { return };
+    if fetch_step_in_targets {
+        if let Ok(targets) = client.step_in_targets(frame_id).await {
+            out.result(DapResult::StepInTargets {
+                epoch,
+                frame_id,
+                targets,
+            })
+            .await;
+        }
+    }
     fetch_frame(client, out, epoch, frame_id, &expanded).await;
     evaluate_watches(client, out, epoch, Some(frame_id), watches).await;
 }

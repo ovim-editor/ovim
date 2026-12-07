@@ -297,7 +297,8 @@ impl Editor {
             | EditorBridgeTool::DebugStep
             | EditorBridgeTool::DebugEval
             | EditorBridgeTool::DebugSetVariable
-            | EditorBridgeTool::DebugReload => self.execute_debug_tool(name, &args),
+            | EditorBridgeTool::DebugReload
+            | EditorBridgeTool::DebugWatchpoint => self.execute_debug_tool(name, &args),
         };
         let _ = response.send(tool_reply(rpc_id, result));
     }
@@ -650,6 +651,7 @@ mod tests {
                 "debug_state",
                 "debug_step",
                 "debug_stop",
+                "debug_watchpoint",
                 "explain_with_codebase",
                 "open_file",
                 "read_diff",

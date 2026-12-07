@@ -6,7 +6,7 @@ use crate::command_result::{err, ok, ok_silent, CommandResult};
 use crate::dap::PendingDebugAction;
 use crate::editor::{BreakpointExtra, Editor};
 
-const DEBUG_USAGE: &str = "Usage: :debug [start [cmd]|run|last|config|stop|continue|pause|next|stepin|stepout|drop|breakpoint|panels|console|reload]";
+const DEBUG_USAGE: &str = "Usage: :debug [start [cmd]|run|last|config|stop|continue|pause|next|stepin|stepintarget|stepout|until|drop|breakpoint|watchpoint|panels|console|reload]";
 
 fn step(editor: &mut Editor, action: PendingDebugAction, message: &'static str) -> CommandResult {
     editor.dap_manager_mut().queue(action);
@@ -44,11 +44,24 @@ pub(super) fn debug(editor: &mut Editor, ex: &Ex) -> CommandResult {
         "stepin" | "si" => step(editor, PendingDebugAction::StepIn, "Step in"),
         "stepout" | "so" => step(editor, PendingDebugAction::StepOut, "Step out"),
         "pause" => pause(editor, ex),
+        "until" | "runtocursor" => run_to_cursor(editor, ex),
+        "stepintarget" | "smartstep" => step_in_target(editor, ex),
+        "watchpoint" | "wp" => watchpoint(editor, ex),
         "drop" | "dropframe" | "restartframe" => restart_frame(editor, ex),
         "reload" | "hcr" => reload(editor, ex),
         "stop" if editor.launch_stop() => ok("Stopping"),
         "stop" => ok_silent(),
         "" => ok(DEBUG_USAGE),
+        other if other.starts_with("stepintarget ") || other.starts_with("smartstep ") => {
+            let rest = other.split_once(' ').map(|(_, r)| r).unwrap_or("");
+            let sub = Ex { args: rest, ..*ex };
+            step_in_target(editor, &sub)
+        }
+        other if other.starts_with("watchpoint ") || other.starts_with("wp ") => {
+            let rest = other.split_once(' ').map(|(_, r)| r).unwrap_or("");
+            let sub = Ex { args: rest, ..*ex };
+            watchpoint(editor, &sub)
+        }
         other => match other.strip_prefix("start ") {
             // :debug start <adapter> [args...] — the F5 flow, custom adapter.
             Some(rest) => {
@@ -317,6 +330,161 @@ pub(super) fn restart_frame(editor: &mut Editor, ex: &Ex) -> CommandResult {
     ok("Restarting stack frame...")
 }
 
+/// `:DebugRunToCursor`: continue execution until the cursor's file and line.
+pub(super) fn run_to_cursor(editor: &mut Editor, _ex: &Ex) -> CommandResult {
+    if !editor.dap_manager().is_active() {
+        return err("No active debug session");
+    }
+    if !editor.is_debug_stopped() {
+        return err("Not stopped at a breakpoint");
+    }
+    let Some(file_path) = editor.buffer().file_path().map(std::path::PathBuf::from) else {
+        return err("Current buffer has no file path");
+    };
+    let line = editor.buffer().cursor().line() as u64 + 1;
+    editor
+        .dap_manager_mut()
+        .queue(PendingDebugAction::RunToCursor {
+            path: file_path,
+            line,
+        });
+    ok(format!("Running to line {line}..."))
+}
+
+/// `:DebugStepInTarget [id|label]`: Smart Step Into a specific callable target
+/// on the current line (`stepInTargets`, gated on `supportsStepInTargetsRequest`).
+pub(super) fn step_in_target(editor: &mut Editor, ex: &Ex) -> CommandResult {
+    if !editor.dap_manager().is_active() {
+        return err("No active debug session");
+    }
+    if !editor.is_debug_stopped() {
+        return err("Not stopped at a breakpoint");
+    }
+    if editor.dap_manager().supports_step_in_targets() != Some(true) {
+        return err("Active debug adapter does not support Smart Step Into (stepInTargets)");
+    }
+    let arg = ex.args.trim();
+    let targets = editor.debug_state().step_in_targets.clone();
+    if arg.is_empty() || matches!(arg, "stepintarget" | "smartstep") {
+        if targets.is_empty() {
+            return ok("No step-in targets on the current line");
+        }
+        let listing = targets
+            .iter()
+            .map(|t| format!("[{}] {}", t.id, t.label))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return ok(format!(
+            "Step-in targets: {listing} (use :DebugStepInTarget <id|name>)"
+        ));
+    }
+    let chosen = if let Ok(id) = arg.parse::<u64>() {
+        targets
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| (t.id, t.label.clone()))
+            .or_else(|| Some((id, format!("#{id}"))))
+    } else {
+        let lower = arg.to_ascii_lowercase();
+        targets
+            .iter()
+            .find(|t| t.label.to_ascii_lowercase().contains(&lower))
+            .map(|t| (t.id, t.label.clone()))
+    };
+    let Some((target_id, label)) = chosen else {
+        return err(format!(
+            "No step-in target matches '{arg}' (available: {})",
+            targets
+                .iter()
+                .map(|t| format!("[{}] {}", t.id, t.label))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    };
+    editor
+        .dap_manager_mut()
+        .queue(PendingDebugAction::StepInTarget { target_id });
+    ok(format!("Stepping into {label}..."))
+}
+
+/// `:DebugWatchpoint [read|write|readWrite] <target>` or `:DebugWatchpoint list|clear|remove <target>`:
+/// manage field/data watchpoints via standard DAP `dataBreakpointInfo` + `setDataBreakpoints`.
+pub(super) fn watchpoint(editor: &mut Editor, ex: &Ex) -> CommandResult {
+    let trimmed = ex.args.trim();
+    let trimmed = trimmed
+        .strip_prefix("watchpoint")
+        .or_else(|| trimmed.strip_prefix("wp"))
+        .map(str::trim)
+        .unwrap_or(trimmed);
+
+    if trimmed.is_empty() || trimmed == "list" {
+        let wps = &editor.debug_state().data_watchpoints;
+        if wps.is_empty() {
+            return ok(
+                "No active watchpoints (Usage: :DebugWatchpoint [read|write|readWrite] <target> | clear | remove <target>)",
+            );
+        }
+        let listing = wps
+            .iter()
+            .map(|wp| format!("{} [{}]", wp.description, wp.access_type))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return ok(format!("Watchpoints: {listing}"));
+    }
+
+    if trimmed == "clear" {
+        editor.clear_data_watchpoints();
+        return ok("Cleared all watchpoints");
+    }
+
+    if let Some(target) = trimmed.strip_prefix("remove ").map(str::trim) {
+        if target.is_empty() {
+            return err("Usage: :DebugWatchpoint remove <target>");
+        }
+        if editor.remove_data_watchpoint(target) {
+            return ok(format!("Removed watchpoint '{target}'"));
+        }
+        return err(format!("No active watchpoint matching '{target}'"));
+    }
+
+    if !editor.dap_manager().is_active() {
+        return err("No active debug session");
+    }
+    if editor.dap_manager().supports_data_breakpoints() != Some(true) {
+        return err("Active debug adapter does not support field watchpoints (dataBreakpoints)");
+    }
+
+    let mut parts = trimmed.split_whitespace();
+    let first = parts.next().unwrap_or_default();
+    let (access_type, target) = match first {
+        "read" | "write" | "readWrite" => {
+            let rest: Vec<&str> = parts.collect();
+            if rest.is_empty() {
+                return err("Usage: :DebugWatchpoint [read|write|readWrite] <target>");
+            }
+            (first.to_string(), rest.join(" "))
+        }
+        _ => ("write".to_string(), trimmed.to_string()),
+    };
+
+    let variables_reference = editor
+        .debug_state()
+        .variables
+        .iter()
+        .find_map(|(&var_ref, vars)| vars.iter().any(|v| v.name == target).then_some(var_ref));
+
+    editor
+        .dap_manager_mut()
+        .queue(PendingDebugAction::AddWatchpoint {
+            target: target.clone(),
+            access_type: access_type.clone(),
+            variables_reference,
+            condition: None,
+            hit_condition: None,
+        });
+    ok(format!("Adding {access_type} watchpoint on {target}..."))
+}
+
 #[cfg(test)]
 mod tests {
     use crate::command_result::CommandResult;
@@ -366,5 +534,25 @@ mod tests {
             execute_command(&mut editor, "debug drop"),
             "No active debug session",
         );
+        expect_error(
+            execute_command(&mut editor, "DebugRunToCursor"),
+            "No active debug session",
+        );
+        expect_error(
+            execute_command(&mut editor, "debug until"),
+            "No active debug session",
+        );
+        expect_error(
+            execute_command(&mut editor, "DebugStepInTarget"),
+            "No active debug session",
+        );
+        expect_error(
+            execute_command(&mut editor, "DebugWatchpoint Counter.value"),
+            "No active debug session",
+        );
+        assert!(matches!(
+            execute_command(&mut editor, "DebugWatchpoint list"),
+            CommandResult::Success(_)
+        ));
     }
 }

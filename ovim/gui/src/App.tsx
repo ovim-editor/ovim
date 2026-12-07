@@ -4000,6 +4000,20 @@ function App() {
                                 Pause
                             </button>
                         </Show>
+                        <Show when={!debug().running}>
+                            <button
+                                type="button"
+                                title="Run to cursor · :DebugRunToCursor"
+                                onClick={() => {
+                                    void mutate("gui_editor_command", {
+                                        command: "DebugRunToCursor",
+                                    });
+                                    queueMicrotask(focusEditorInput);
+                                }}
+                            >
+                                Run to cursor
+                            </button>
+                        </Show>
                         <Show when={debug().supportsRestartFrame}>
                             <button
                                 type="button"
@@ -4039,6 +4053,44 @@ function App() {
                             Stop
                         </button>
                     </div>
+                    <Show when={(debug().deadlocks?.length ?? 0) > 0}>
+                        <div class="debug-deadlock-banner" role="alert">
+                            <For each={debug().deadlocks ?? []}>
+                                {(dl) => (
+                                    <div class="debug-deadlock-item">
+                                        ! DEADLOCK: {dl}
+                                    </div>
+                                )}
+                            </For>
+                        </div>
+                    </Show>
+                    <Show
+                        when={
+                            debug().supportsStepInTargets &&
+                            !debug().running &&
+                            (debug().stepInTargets?.length ?? 0) > 0
+                        }
+                    >
+                        <div class="debug-step-targets" aria-label="Smart Step Into targets">
+                            <small>Step into:</small>
+                            <For each={debug().stepInTargets ?? []}>
+                                {(target) => (
+                                    <button
+                                        type="button"
+                                        title={`Smart Step Into ${target.label} · :DebugStepInTarget ${target.id}`}
+                                        onClick={() => {
+                                            void mutate("gui_editor_command", {
+                                                command: `DebugStepInTarget ${target.id}`,
+                                            });
+                                            queueMicrotask(focusEditorInput);
+                                        }}
+                                    >
+                                        {target.label}
+                                    </button>
+                                )}
+                            </For>
+                        </div>
+                    </Show>
                     <div
                         class="debug-stack"
                         role="listbox"
@@ -4144,7 +4196,9 @@ function App() {
                                                     ? row.selected
                                                         ? "▶"
                                                         : ""
-                                                    : row.expandable
+                                                    : row.kind === "watchpoint"
+                                                      ? "◈"
+                                                      : row.expandable
                                                       ? row.expanded
                                                           ? "▾"
                                                           : "▸"
@@ -4162,7 +4216,8 @@ function App() {
                                         <Show
                                             when={
                                                 row.kind === "breakpoint" ||
-                                                row.kind === "watch"
+                                                row.kind === "watch" ||
+                                                row.kind === "watchpoint"
                                             }
                                         >
                                             <span class="debug-row-actions">

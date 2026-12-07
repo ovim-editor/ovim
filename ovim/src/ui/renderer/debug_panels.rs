@@ -70,10 +70,12 @@ fn row_line(row: &PanelRow, highlighted: bool, width: usize) -> Line<'static> {
             ));
         }
         RowKind::Note => {
-            return Line::from(Span::styled(
-                format!("{indent}{}", row.label),
-                Style::default().fg(Color::DarkGray),
-            ));
+            let style = if row.label.starts_with("! DEADLOCK") {
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::DarkGray)
+            };
+            return Line::from(Span::styled(format!("{indent}{}", row.label), style));
         }
         RowKind::Frame { selected, .. } => {
             let style = if *selected {
@@ -157,6 +159,28 @@ fn row_line(row: &PanelRow, highlighted: bool, width: usize) -> Line<'static> {
                 ),
                 style,
             ));
+            if let Some(note) = &row.value {
+                let note_style = if note.contains("[DEADLOCKED]") {
+                    Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
+                } else if note.contains("[MONITOR]") || note.contains("[WAIT]") {
+                    Style::default().fg(Color::Yellow)
+                } else {
+                    Style::default().fg(Color::DarkGray)
+                };
+                spans.push(Span::styled(format!("  {note}"), note_style));
+            }
+        }
+        RowKind::Watchpoint { verified, .. } => {
+            let color = if *verified {
+                Color::Magenta
+            } else {
+                Color::Rgb(160, 120, 160)
+            };
+            spans.push(Span::styled(
+                format!("{indent}◈ "),
+                Style::default().fg(color),
+            ));
+            spans.push(Span::styled(row.label.clone(), base));
             if let Some(note) = &row.value {
                 spans.push(Span::styled(
                     format!("  {note}"),

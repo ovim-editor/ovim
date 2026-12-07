@@ -414,6 +414,13 @@ export interface GuiDebugPanel {
     executionLine?: number;
     supportsRestartFrame?: boolean;
     supportsRedefineClasses?: boolean;
+    supportsDataBreakpoints?: boolean;
+    supportsStepInTargets?: boolean;
+    deadlocks?: string[];
+    stepInTargets?: Array<{
+        id: number;
+        label: string;
+    }>;
     stack: Array<{
         name: string;
         file: string;
@@ -433,7 +440,8 @@ export interface GuiDebugRow {
         | "watch"
         | "breakpoint"
         | "exception"
-        | "thread";
+        | "thread"
+        | "watchpoint";
     depth: number;
     label: string;
     value?: string;

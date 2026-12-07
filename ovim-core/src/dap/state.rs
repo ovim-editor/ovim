@@ -5,7 +5,10 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use super::types::{DapBreakpoint, DapScope, DapStackFrame, DapThread, DapVariable};
+use super::types::{
+    DapBreakpoint, DapDataBreakpoint, DapScope, DapStackFrame, DapStepInTarget, DapThread,
+    DapThreadDeadlock, DapVariable,
+};
 
 /// Per-line breakpoint state.
 #[derive(Debug, Clone)]
@@ -73,6 +76,29 @@ pub struct ExceptionFilter {
     pub enabled: bool,
 }
 
+/// An active field/data watchpoint (`setDataBreakpoints`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DataWatchpointState {
+    pub data_id: String,
+    pub target: String,
+    pub description: String,
+    pub access_type: String,
+    pub condition: Option<String>,
+    pub hit_condition: Option<String>,
+    pub verified: bool,
+}
+
+impl DataWatchpointState {
+    pub fn to_dap(&self) -> DapDataBreakpoint {
+        DapDataBreakpoint {
+            data_id: self.data_id.clone(),
+            access_type: Some(self.access_type.clone()),
+            condition: self.condition.clone(),
+            hit_condition: self.hit_condition.clone(),
+        }
+    }
+}
+
 /// Cursor and scroll state of the focusable debug panel.
 #[derive(Debug, Clone, Default)]
 pub struct PanelUi {
@@ -101,6 +127,14 @@ pub struct DebugState {
     pub event_thread: Option<u64>,
     /// Threads of the debuggee as of the last stop.
     pub threads: Vec<DapThread>,
+    /// Deadlock cycles reported by the adapter alongside `threads`.
+    pub deadlocks: Vec<DapThreadDeadlock>,
+    /// Callable targets on the current stopped line (`stepInTargets`).
+    pub step_in_targets: Vec<DapStepInTarget>,
+    /// Active field/data watchpoints (`setDataBreakpoints`).
+    pub data_watchpoints: Vec<DataWatchpointState>,
+    /// Cached virtual source contents fetched via DAP `source` (`sourceReference -> (name, content, mimeType)`).
+    pub virtual_sources: HashMap<u64, (String, String, Option<String>)>,
     /// Reason for the stop (e.g., "breakpoint", "step", "exception").
     pub stop_reason: Option<String>,
     /// What was thrown (`Type: message`) when the stop reason is "exception".
@@ -166,6 +200,10 @@ impl DebugState {
             stopped_thread: None,
             event_thread: None,
             threads: Vec::new(),
+            deadlocks: Vec::new(),
+            step_in_targets: Vec::new(),
+            data_watchpoints: Vec::new(),
+            virtual_sources: HashMap::new(),
             stop_reason: None,
             exception: None,
             breakpoints: HashMap::new(),
@@ -334,11 +372,18 @@ impl DebugState {
     pub fn update_execution_position(&mut self) {
         if let Some(frame) = self.stack_frames.get(self.selected_frame) {
             self.execution_line = Some(frame.line);
-            self.execution_file = frame
-                .source
-                .as_ref()
-                .and_then(|s| s.path.as_ref())
-                .map(PathBuf::from);
+            self.execution_file = frame.source.as_ref().and_then(|s| {
+                if let Some(path) = s.path.as_ref() {
+                    if s.source_reference.unwrap_or(0) == 0 || Path::new(path).exists() {
+                        return Some(PathBuf::from(path));
+                    }
+                }
+                if s.source_reference.unwrap_or(0) > 0 {
+                    let name = s.name.as_deref().unwrap_or("source");
+                    return Some(PathBuf::from(format!("[dap]/{name}")));
+                }
+                s.path.as_ref().map(PathBuf::from)
+            });
         } else {
             self.execution_line = None;
             self.execution_file = None;
@@ -414,6 +459,10 @@ impl DebugState {
         self.stopped_thread = None;
         self.event_thread = None;
         self.threads.clear();
+        self.deadlocks.clear();
+        self.step_in_targets.clear();
+        self.data_watchpoints.clear();
+        self.virtual_sources.clear();
         self.stop_reason = None;
         self.exception = None;
         self.stack_frames.clear();

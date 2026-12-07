@@ -18,7 +18,7 @@ pub(crate) use definitions::{
 
 use debug::{
     debug_breakpoint_def, debug_eval_def, debug_reload_def, debug_set_variable_def,
-    debug_start_def, debug_state_def, debug_step_def, debug_stop_def,
+    debug_start_def, debug_state_def, debug_step_def, debug_stop_def, debug_watchpoint_def,
 };
 use definitions::{
     activate_skill_def, bash_def, compact_def, document_symbols_def, goto_definition_def,
@@ -169,6 +169,10 @@ pub fn register_builtins(registry: &mut ToolRegistry) {
         super::EditorBridgeTool::DebugSetVariable,
     );
     registry.register_editor_bridge(debug_reload_def(), super::EditorBridgeTool::DebugReload);
+    registry.register_editor_bridge(
+        debug_watchpoint_def(),
+        super::EditorBridgeTool::DebugWatchpoint,
+    );
     // External tools (dispatched via execute_external_tool)
     registry.register(bash_def());
     // Mutation tools (dispatched via execute_mutation_tool, not execute_builtin)
@@ -252,7 +256,8 @@ pub fn execute_builtin(
         | "debug_step"
         | "debug_eval"
         | "debug_set_variable"
-        | "debug_reload" => ToolResult::Error(format!(
+        | "debug_reload"
+        | "debug_watchpoint" => ToolResult::Error(format!(
             "'{name}' is a debugger tool — must be dispatched via execute_debug_tool"
         )),
         "bash" => ToolResult::Error(format!(

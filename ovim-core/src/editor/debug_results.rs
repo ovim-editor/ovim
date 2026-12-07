@@ -53,11 +53,118 @@ impl Editor {
                     self.dap_manager.state.exception = Some(summary);
                 }
             }
-            DapResult::Threads { epoch, threads } => {
+            DapResult::Threads {
+                epoch,
+                threads,
+                deadlocks,
+            } => {
                 if self.dap_manager.is_current(epoch) {
+                    let newly_deadlocked =
+                        !deadlocks.is_empty() && self.dap_manager.state.deadlocks != deadlocks;
                     self.dap_manager.state.threads = threads;
+                    self.dap_manager.state.deadlocks = deadlocks;
+                    if newly_deadlocked {
+                        if let Some(first) = self.dap_manager.state.deadlocks.first() {
+                            let warning = format!("DEADLOCK DETECTED: {}", first.description);
+                            self.dap_manager.log_console(warning.clone());
+                            self.set_status_message(warning);
+                        }
+                    }
                 }
             }
+            DapResult::StepInTargets {
+                epoch,
+                frame_id,
+                targets,
+            } => {
+                if self.dap_manager.is_current(epoch) && self.selected_frame_id() == Some(frame_id)
+                {
+                    self.dap_manager.state.step_in_targets = targets;
+                }
+            }
+            DapResult::SourceLoaded {
+                epoch,
+                source_reference,
+                name,
+                line,
+                result,
+            } => {
+                if !self.dap_manager.is_current(epoch) {
+                    return;
+                }
+                match result {
+                    Ok(source) => {
+                        self.dap_manager.state.virtual_sources.insert(
+                            source_reference,
+                            (
+                                name.clone(),
+                                source.content.clone(),
+                                source.mime_type.clone(),
+                            ),
+                        );
+                        self.open_virtual_debug_source(&name, &source.content, line);
+                    }
+                    Err(e) => {
+                        self.set_status_message(format!("Failed to load source '{name}': {e}"));
+                    }
+                }
+            }
+            DapResult::WatchpointAdded {
+                target,
+                access_type,
+                condition,
+                hit_condition,
+                result,
+            } => match result {
+                Ok((info, verified_bps)) => {
+                    if let Some(data_id) = info.data_id {
+                        let description = if info.description.is_empty() {
+                            target.clone()
+                        } else {
+                            info.description
+                        };
+                        let wps = &mut self.dap_manager.state.data_watchpoints;
+                        wps.retain(|wp| wp.data_id != data_id);
+                        wps.push(crate::dap::state::DataWatchpointState {
+                            data_id,
+                            target,
+                            description: description.clone(),
+                            access_type: access_type.clone(),
+                            condition,
+                            hit_condition,
+                            verified: true,
+                        });
+                        for (wp, reply) in wps.iter_mut().zip(verified_bps.iter()) {
+                            wp.verified = reply.verified;
+                        }
+                        self.dap_manager.state.panels_visible = true;
+                        let msg = format!("Watchpoint set on {description} ({access_type})");
+                        self.dap_manager.log_console(msg.clone());
+                        self.set_status_message(msg);
+                        self.mark_dirty();
+                    }
+                }
+                Err(e) => {
+                    self.set_status_message(format!("Watchpoint failed: {e}"));
+                }
+            },
+            DapResult::WatchpointsSynced { result } => match result {
+                Ok(verified_bps) => {
+                    for (wp, reply) in self
+                        .dap_manager
+                        .state
+                        .data_watchpoints
+                        .iter_mut()
+                        .zip(verified_bps.iter())
+                    {
+                        wp.verified = reply.verified;
+                    }
+                    self.mark_dirty();
+                }
+                Err(e) => {
+                    self.set_status_message(format!("Watchpoint sync failed: {e}"));
+                }
+            },
             DapResult::Scopes {
                 epoch,
                 frame_id,

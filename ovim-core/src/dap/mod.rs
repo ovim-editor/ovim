@@ -126,6 +126,26 @@ pub enum PendingDebugAction {
         /// adapter auto-discovery.
         source_files: Vec<String>,
     },
+    /// Smart Step Into a specific target ID returned by `stepInTargets`.
+    StepInTarget { target_id: u64 },
+    /// Run to cursor: temporarily set a breakpoint at `path:line` and continue.
+    RunToCursor { path: PathBuf, line: u64 },
+    /// Fetch virtual source content for a stack frame with `sourceReference > 0`.
+    FetchSource {
+        source_reference: u64,
+        name: String,
+        line: u64,
+    },
+    /// Add a field/data watchpoint (`dataBreakpointInfo` + `setDataBreakpoints`).
+    AddWatchpoint {
+        target: String,
+        access_type: String,
+        variables_reference: Option<u64>,
+        condition: Option<String>,
+        hit_condition: Option<String>,
+    },
+    /// Push the current `state.data_watchpoints` list via `setDataBreakpoints`.
+    SyncWatchpoints,
 }
 
 /// Central coordinator for debug sessions.
@@ -169,6 +189,9 @@ pub struct DapManager {
     exit_code: Option<i32>,
     /// What the adapter said it can do (`initialize` response).
     capabilities: Option<DapCapabilities>,
+    /// True after `RunToCursor` installed a temporary breakpoint; cleared on the
+    /// next `Stopped` event by re-syncing the user's real breakpoints.
+    pending_temp_breakpoint: bool,
 }
 
 /// How a debug session ended.
@@ -205,6 +228,7 @@ impl DapManager {
             session_end: None,
             exit_code: None,
             capabilities: None,
+            pending_temp_breakpoint: false,
         }
     }
 
@@ -405,6 +429,58 @@ impl DapManager {
                 .send(DapCommand::RedefineClasses { source_files })
                 .err()
                 .map(|e| format!("Hot Code Replace error: {e}")),
+            A::StepInTarget { target_id } => self.resume(ResumeKind::StepInTarget(target_id)),
+            A::RunToCursor { path, line } => self.run_to_cursor(path, line),
+            A::FetchSource {
+                source_reference,
+                name,
+                line,
+            } => self
+                .send(DapCommand::FetchSource {
+                    epoch: self.epoch,
+                    source_reference,
+                    name,
+                    line,
+                })
+                .err()
+                .map(|e| format!("Failed to fetch source: {e}")),
+            A::AddWatchpoint {
+                target,
+                access_type,
+                variables_reference,
+                condition,
+                hit_condition,
+            } => {
+                let frame_id = self.selected_frame_id();
+                let existing = self
+                    .state
+                    .data_watchpoints
+                    .iter()
+                    .map(|wp| wp.to_dap())
+                    .collect();
+                self.send(DapCommand::AddWatchpoint {
+                    target,
+                    access_type,
+                    variables_reference,
+                    frame_id,
+                    condition,
+                    hit_condition,
+                    existing,
+                })
+                .err()
+                .map(|e| format!("Watchpoint error: {e}"))
+            }
+            A::SyncWatchpoints => {
+                let watchpoints = self
+                    .state
+                    .data_watchpoints
+                    .iter()
+                    .map(|wp| wp.to_dap())
+                    .collect();
+                self.send(DapCommand::SyncWatchpoints { watchpoints })
+                    .err()
+                    .map(|e| format!("Watchpoint sync error: {e}"))
+            }
         }
     }
 
@@ -456,6 +532,7 @@ impl DapManager {
         self.capabilities = None;
         self.configured = false;
         self.breakpoint_sync_requested = false;
+        self.pending_temp_breakpoint = false;
         self.attach_request = Some(attach);
         while self.reports_rx.try_recv().is_ok() {}
         if tokio::runtime::Handle::try_current().is_err() {
@@ -545,6 +622,46 @@ impl DapManager {
         }
     }
 
+    fn run_to_cursor(&mut self, path: PathBuf, line: u64) -> Option<String> {
+        let thread_id = self.state.stopped_thread.unwrap_or(1);
+        let mut breakpoints: Vec<DapSourceBreakpoint> = self
+            .state
+            .enabled_breakpoints(&path)
+            .into_iter()
+            .map(|bp| DapSourceBreakpoint {
+                line: bp.line,
+                condition: bp.condition,
+                hit_condition: bp.hit_condition,
+                log_message: bp.log_message,
+            })
+            .collect();
+        let added_temp = !breakpoints.iter().any(|bp| bp.line == line);
+        if added_temp {
+            breakpoints.push(DapSourceBreakpoint {
+                line,
+                condition: None,
+                hit_condition: None,
+                log_message: None,
+            });
+        }
+        self.epoch += 1;
+        match self.send(DapCommand::RunToCursor {
+            path,
+            breakpoints,
+            thread_id,
+            epoch: self.epoch,
+        }) {
+            Ok(()) => {
+                self.state.is_running = true;
+                if added_temp {
+                    self.pending_temp_breakpoint = true;
+                }
+                None
+            }
+            Err(e) => Some(format!("Run to cursor failed: {e}")),
+        }
+    }
+
     /// `attach`, then the breakpoints, then `configurationDone`.
     fn configure(&mut self) {
         let Some(attach) = self.attach_request.clone() else {
@@ -578,6 +695,7 @@ impl DapManager {
             exception_thread,
             expanded: state.expanded_refs.iter().copied().collect(),
             watches: self.watch_expressions(),
+            fetch_step_in_targets: self.supports_step_in_targets() == Some(true),
         };
         self.send(DapCommand::FetchState(fetch)).ok();
     }
@@ -748,6 +866,12 @@ impl DapManager {
             .map(|c| c.supports_step_in_targets_request)
     }
 
+    pub fn supports_data_breakpoints(&self) -> Option<bool> {
+        self.capabilities
+            .as_ref()
+            .map(|c| c.supports_data_breakpoints)
+    }
+
     /// Synchronously evaluate an expression against the active debug session.
     pub fn evaluate_sync(
         &self,
@@ -818,6 +942,56 @@ impl DapManager {
             .map_err(|_| "restartFrame request timed out".to_string())?
     }
 
+    /// Synchronously resolve and add a field/data watchpoint (`dataBreakpointInfo` + `setDataBreakpoints`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_watchpoint_sync(
+        &self,
+        target: String,
+        access_type: String,
+        variables_reference: Option<u64>,
+        frame_id: Option<u64>,
+        condition: Option<String>,
+        hit_condition: Option<String>,
+        timeout: std::time::Duration,
+    ) -> Result<(types::DapDataBreakpointInfo, Vec<types::DapBreakpoint>), String> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let existing = self
+            .state
+            .data_watchpoints
+            .iter()
+            .map(|wp| wp.to_dap())
+            .collect();
+        self.send(DapCommand::AddWatchpointSync {
+            target,
+            access_type,
+            variables_reference,
+            frame_id,
+            condition,
+            hit_condition,
+            existing,
+            reply: tx,
+        })
+        .map_err(str::to_string)?;
+        rx.recv_timeout(timeout)
+            .map_err(|_| "watchpoint request timed out".to_string())?
+    }
+
+    /// Synchronously sync active field/data watchpoints via `setDataBreakpoints`.
+    pub fn sync_watchpoints_sync(
+        &self,
+        watchpoints: Vec<types::DapDataBreakpoint>,
+        timeout: std::time::Duration,
+    ) -> Result<Vec<types::DapBreakpoint>, String> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        self.send(DapCommand::SyncWatchpointsSync {
+            watchpoints,
+            reply: tx,
+        })
+        .map_err(str::to_string)?;
+        rx.recv_timeout(timeout)
+            .map_err(|_| "setDataBreakpoints request timed out".to_string())?
+    }
+
     /// Takes in what the session task has reported since the last call:
     /// adapter events update the debug state (and queue what they call for),
     /// answers wait in [`take_results`](Self::take_results). Reports of a
@@ -876,6 +1050,9 @@ impl DapManager {
                 self.state.is_running = false;
                 self.state.panels_visible = true;
                 self.epoch += 1;
+                if std::mem::take(&mut self.pending_temp_breakpoint) {
+                    self.request_breakpoint_sync();
+                }
                 self.queue(PendingDebugAction::FetchState);
             }
             DapEvent::Continued { thread_id: _ } => {
@@ -884,6 +1061,8 @@ impl DapManager {
                 self.state.stopped_thread = None;
                 self.state.event_thread = None;
                 self.state.threads.clear();
+                self.state.deadlocks.clear();
+                self.state.step_in_targets.clear();
                 self.state.stop_reason = None;
                 self.state.exception = None;
                 // Clear stale frame/variable data.

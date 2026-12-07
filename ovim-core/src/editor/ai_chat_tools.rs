@@ -858,6 +858,7 @@ impl Editor {
                 | "debug_eval"
                 | "debug_set_variable"
                 | "debug_reload"
+                | "debug_watchpoint"
         );
         let visible_buffer_read = matches!(
             tc.name.as_str(),
@@ -2096,6 +2097,15 @@ impl Editor {
                 ToolSummaryKind::Other,
                 "Hot Code Replace (reload classes)".to_string(),
             ),
+            "debug_watchpoint" => {
+                let action = non_empty_arg(&tc.arguments, "action").unwrap_or("list");
+                let target = non_empty_arg(&tc.arguments, "target");
+                let label = match target {
+                    Some(t) => format!("Debug watchpoint {action} {t}"),
+                    None => format!("Debug watchpoint {action}"),
+                };
+                (ToolSummaryKind::Other, label)
+            }
             "Agent" | "Task" => {
                 let desc = non_empty_arg(&tc.arguments, "description")
                     .or_else(|| non_empty_arg(&tc.arguments, "prompt"));

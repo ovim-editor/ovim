@@ -322,15 +322,58 @@ impl DebugAdapterClient {
         Ok(serde_json::from_value(result)?)
     }
 
-    pub async fn threads(&self) -> Result<Vec<DapThread>> {
+    pub async fn threads(&self) -> Result<DapThreadsResponse> {
         let result = self.request("threads", None).await?;
-        let threads: Vec<DapThread> = serde_json::from_value(
+        let parsed: DapThreadsResponse = serde_json::from_value(result)?;
+        Ok(parsed)
+    }
+
+    /// Standard DAP `source`: fetch virtual library/JDK/disassembled source content.
+    pub async fn source(&self, source_reference: u64) -> Result<DapSourceContent> {
+        let args = serde_json::json!({
+            "sourceReference": source_reference,
+            "source": { "sourceReference": source_reference },
+        });
+        let result = self.request("source", Some(args)).await?;
+        let parsed: DapSourceContent = serde_json::from_value(result)?;
+        Ok(parsed)
+    }
+
+    /// Standard DAP `dataBreakpointInfo`: query watchpoint capability for a field/variable.
+    pub async fn data_breakpoint_info(
+        &self,
+        name: &str,
+        variables_reference: Option<u64>,
+        frame_id: Option<u64>,
+    ) -> Result<DapDataBreakpointInfo> {
+        let mut args = serde_json::json!({ "name": name });
+        if let Some(vref) = variables_reference {
+            args["variablesReference"] = serde_json::json!(vref);
+        }
+        if let Some(fid) = frame_id {
+            args["frameId"] = serde_json::json!(fid);
+        }
+        let result = self.request("dataBreakpointInfo", Some(args)).await?;
+        let parsed: DapDataBreakpointInfo = serde_json::from_value(result)?;
+        Ok(parsed)
+    }
+
+    /// Standard DAP `setDataBreakpoints`: replace active data/field watchpoints.
+    pub async fn set_data_breakpoints(
+        &self,
+        breakpoints: &[DapDataBreakpoint],
+    ) -> Result<Vec<DapBreakpoint>> {
+        let args = serde_json::json!({
+            "breakpoints": breakpoints,
+        });
+        let result = self.request("setDataBreakpoints", Some(args)).await?;
+        let bps: Vec<DapBreakpoint> = serde_json::from_value(
             result
-                .get("threads")
+                .get("breakpoints")
                 .cloned()
                 .unwrap_or(Value::Array(vec![])),
         )?;
-        Ok(threads)
+        Ok(bps)
     }
 
     pub async fn stack_trace(&self, thread_id: u64) -> Result<Vec<DapStackFrame>> {

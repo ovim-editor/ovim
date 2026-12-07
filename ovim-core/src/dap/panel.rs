@@ -46,6 +46,11 @@ pub enum RowKind {
         id: u64,
         selected: bool,
     },
+    /// A field/data watchpoint (`setDataBreakpoints`); `d` removes it.
+    Watchpoint {
+        index: usize,
+        verified: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,8 +206,21 @@ pub fn rows(state: &DebugState) -> Vec<PanelRow> {
 
     // ---- Threads ----
     let threads = visible_threads(state);
-    if threads.len() > 1 {
-        rows.push(PanelRow::new(RowKind::Header, "Threads"));
+    if threads.len() > 1 || !state.deadlocks.is_empty() {
+        let header = if state.deadlocks.is_empty() {
+            "Threads".to_string()
+        } else {
+            format!("Threads (! {} DEADLOCK)", state.deadlocks.len())
+        };
+        rows.push(PanelRow::new(RowKind::Header, header));
+        for deadlock in &state.deadlocks {
+            let mut note = PanelRow::new(
+                RowKind::Note,
+                format!("! DEADLOCK: {}", deadlock.description),
+            );
+            note.depth = 1;
+            rows.push(note);
+        }
         for thread in threads {
             let selected = state.stopped_thread == Some(thread.id);
             let mut row = PanelRow::new(
@@ -213,8 +231,25 @@ pub fn rows(state: &DebugState) -> Vec<PanelRow> {
                 format!("{} ({})", thread.name, thread.id),
             );
             row.depth = 1;
+            let mut notes = Vec::new();
+            if thread.deadlocked == Some(true) {
+                notes.push("[DEADLOCKED]".to_string());
+            }
+            if let Some(status) = thread.status.as_deref().filter(|s| !s.is_empty()) {
+                notes.push(format!("[{status}]"));
+            }
+            if let Some(monitor) = thread
+                .contended_monitor
+                .as_deref()
+                .filter(|m| !m.is_empty())
+            {
+                notes.push(format!("waiting on {monitor}"));
+            }
             if state.event_thread == Some(thread.id) {
-                row.value = Some("stopped here".to_string());
+                notes.push("stopped here".to_string());
+            }
+            if !notes.is_empty() {
+                row.value = Some(notes.join(" "));
             }
             rows.push(row);
         }
@@ -300,6 +335,35 @@ pub fn rows(state: &DebugState) -> Vec<PanelRow> {
         }
         row.value = (!notes.is_empty()).then(|| notes.join("  "));
         rows.push(row);
+    }
+
+    // ---- Field Watchpoints ----
+    if !state.data_watchpoints.is_empty() {
+        rows.push(PanelRow::new(RowKind::Header, "Watchpoints"));
+        for (index, wp) in state.data_watchpoints.iter().enumerate() {
+            let mut row = PanelRow::new(
+                RowKind::Watchpoint {
+                    index,
+                    verified: wp.verified,
+                },
+                format!("{} [{}]", wp.description, wp.access_type),
+            );
+            row.depth = 1;
+            let mut notes = Vec::new();
+            if let Some(cond) = &wp.condition {
+                notes.push(format!("if {cond}"));
+            }
+            if let Some(hit) = &wp.hit_condition {
+                notes.push(format!("hits {hit}"));
+            }
+            if !wp.verified {
+                notes.push("unverified".to_string());
+            }
+            if !notes.is_empty() {
+                row.value = Some(notes.join("  "));
+            }
+            rows.push(row);
+        }
     }
 
     // ---- Exception filters ----
@@ -468,5 +532,59 @@ mod tests {
         assert!(!s.is_breakpoint_enabled(f, 3));
         assert!(s.remove_breakpoint(f, 3));
         assert_eq!(s.breakpoint_lines(f), vec![9]);
+    }
+
+    #[test]
+    fn deadlocks_thread_badges_and_watchpoints_render_in_panel_rows() {
+        let mut s = stopped();
+        s.threads = vec![
+            DapThread {
+                id: 1,
+                name: "worker-1".into(),
+                status: Some("MONITOR".into()),
+                suspended: Some(false),
+                contended_monitor: Some("java.lang.Object@1".into()),
+                owned_monitors_count: Some(1),
+                deadlocked: Some(true),
+            },
+            DapThread {
+                id: 2,
+                name: "worker-2".into(),
+                status: Some("MONITOR".into()),
+                suspended: Some(false),
+                contended_monitor: Some("java.lang.Object@2".into()),
+                owned_monitors_count: Some(1),
+                deadlocked: Some(true),
+            },
+        ];
+        s.deadlocks = vec![crate::dap::types::DapThreadDeadlock {
+            thread_ids: vec![1, 2],
+            thread_names: vec!["worker-1".into(), "worker-2".into()],
+            description: "Deadlock cycle: worker-1 -> worker-2 -> worker-1".into(),
+        }];
+        s.data_watchpoints
+            .push(crate::dap::state::DataWatchpointState {
+                data_id: "field:Counter#value".into(),
+                target: "Counter.value".into(),
+                description: "Counter.value".into(),
+                access_type: "write".into(),
+                condition: Some("value > 10".into()),
+                hit_condition: None,
+                verified: true,
+            });
+
+        let r = rows(&s);
+        assert!(r.iter().any(|row| row.label.contains("! DEADLOCK:")));
+        let t1 = r.iter().find(|row| row.label == "worker-1 (1)").unwrap();
+        let t1_val = t1.value.as_deref().unwrap_or("");
+        assert!(t1_val.contains("[DEADLOCKED]"));
+        assert!(t1_val.contains("[MONITOR]"));
+        assert!(t1_val.contains("waiting on java.lang.Object@1"));
+        let wp = r
+            .iter()
+            .find(|row| matches!(row.kind, RowKind::Watchpoint { .. }))
+            .unwrap();
+        assert_eq!(wp.label, "Counter.value [write]");
+        assert_eq!(wp.value.as_deref(), Some("if value > 10"));
     }
 }

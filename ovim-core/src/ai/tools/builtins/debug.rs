@@ -146,7 +146,7 @@ pub(super) fn debug_stop_def() -> ToolDefinition {
 pub(super) fn debug_step_def() -> ToolDefinition {
     ToolDefinition {
         name: "debug_step".to_string(),
-        description: "Control execution in an active debug session ('continue', 'pause', 'step_over',             'step_in', 'step_out', 'restart_frame', or 'select_frame') and wait briefly for the next stop so the             updated stack trace and local variables are returned directly."
+        description: "Control execution in an active debug session ('continue', 'pause', 'step_over', 'step_in', 'step_out', 'run_to_cursor', 'restart_frame', or 'select_frame') and wait briefly for the next stop so the updated stack trace and local variables are returned directly."
             .to_string(),
         required_scope: RequiredScope {
             file_scope: FileScope::Project,
@@ -164,6 +164,7 @@ pub(super) fn debug_step_def() -> ToolDefinition {
                     "step_over",
                     "step_in",
                     "step_out",
+                    "run_to_cursor",
                     "restart_frame",
                     "select_frame",
                 ]),
@@ -175,6 +176,27 @@ pub(super) fn debug_step_def() -> ToolDefinition {
                 param_type: ParamType::Integer,
                 required: false,
                 description: "0-based stack frame index (required for 'select_frame', optional for 'restart_frame')."
+                    .to_string(),
+            },
+            ToolParam {
+                name: "target_id".to_string(),
+                param_type: ParamType::Integer,
+                required: false,
+                description: "Optional Smart Step Into target ID from `stepInTargets` (for action='step_in')."
+                    .to_string(),
+            },
+            ToolParam {
+                name: "path".to_string(),
+                param_type: ParamType::String,
+                required: false,
+                description: "Source file path for action='run_to_cursor' (defaults to the current buffer)."
+                    .to_string(),
+            },
+            ToolParam {
+                name: "line".to_string(),
+                param_type: ParamType::LineNumber,
+                required: false,
+                description: "1-based target line number for action='run_to_cursor'."
                     .to_string(),
             },
             ToolParam {
@@ -274,6 +296,55 @@ pub(super) fn debug_reload_def() -> ToolDefinition {
                 required: false,
                 description: "If true and the debuggee is currently stopped on an adapter supporting `restartFrame`, unwind and re-enter the current stack frame immediately after Hot Code Replace."
                     .to_string(),
+            },
+        ],
+    }
+}
+
+pub(super) fn debug_watchpoint_def() -> ToolDefinition {
+    ToolDefinition {
+        name: "debug_watchpoint".to_string(),
+        description: "Manage field/data watchpoints via standard DAP `dataBreakpointInfo` and `setDataBreakpoints` (add, remove, clear, or list watchpoints; requires adapter capability `supportsDataBreakpoints`)."
+            .to_string(),
+        required_scope: RequiredScope {
+            file_scope: FileScope::Project,
+            shell: true,
+            network: false,
+        },
+        side_effect: SideEffect::External,
+        custom_input_schema: None,
+        parameters: vec![
+            ToolParam {
+                name: "action".to_string(),
+                param_type: string_enum(&["add", "remove", "clear", "list"]),
+                required: true,
+                description: "Watchpoint action: 'add', 'remove', 'clear', or 'list'.".to_string(),
+            },
+            ToolParam {
+                name: "target".to_string(),
+                param_type: ParamType::String,
+                required: false,
+                description: "Field or variable target (e.g. 'com.example.Counter.value', 'this.count', or local variable name; required for 'add' and 'remove')."
+                    .to_string(),
+            },
+            ToolParam {
+                name: "access_type".to_string(),
+                param_type: string_enum(&["read", "write", "readWrite"]),
+                required: false,
+                description: "When to break: 'read', 'write' (default), or 'readWrite'."
+                    .to_string(),
+            },
+            ToolParam {
+                name: "condition".to_string(),
+                param_type: ParamType::String,
+                required: false,
+                description: "Optional conditional expression for the watchpoint.".to_string(),
+            },
+            ToolParam {
+                name: "hit_condition".to_string(),
+                param_type: ParamType::String,
+                required: false,
+                description: "Optional hit-count condition for the watchpoint.".to_string(),
             },
         ],
     }

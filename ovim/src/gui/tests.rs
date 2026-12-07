@@ -144,10 +144,12 @@ async fn gui_debug_panel_lists_threads_and_switches_between_them() {
             DapThread {
                 id: 1,
                 name: "main".into(),
+                ..Default::default()
             },
             DapThread {
                 id: 7,
                 name: "worker".into(),
+                ..Default::default()
             },
         ];
     }

@@ -38,6 +38,7 @@ impl Editor {
             "debug_eval" => self.handle_debug_eval_tool(args),
             "debug_set_variable" => self.handle_debug_set_variable_tool(args),
             "debug_reload" => self.handle_debug_reload_tool(args),
+            "debug_watchpoint" => self.handle_debug_watchpoint_tool(args),
             _ => ToolResult::Error(format!("unknown debug tool: {name}")),
         }
     }
@@ -104,11 +105,12 @@ impl Editor {
             };
             let _ = writeln!(
                 out,
-                "Capabilities: setVariable={}, redefineClasses={}, restartFrame={}, stepInTargets={}, logPoints={}, hitConditions={}",
+                "Capabilities: setVariable={}, redefineClasses={}, restartFrame={}, stepInTargets={}, dataBreakpoints={}, logPoints={}, hitConditions={}",
                 cap_label(mgr.supports_set_variable()),
                 cap_label(mgr.supports_redefine_classes()),
                 cap_label(mgr.supports_restart_frame()),
                 cap_label(mgr.supports_step_in_targets()),
+                cap_label(mgr.supports_data_breakpoints()),
                 cap_label(mgr.supports_log_points()),
                 cap_label(mgr.supports_hit_conditions()),
             );
@@ -126,6 +128,13 @@ impl Editor {
             }
         }
 
+        if !state.deadlocks.is_empty() {
+            let _ = writeln!(out, "\nDeadlocks ({}):", state.deadlocks.len());
+            for dl in &state.deadlocks {
+                let _ = writeln!(out, "  ! {}", dl.description);
+            }
+        }
+
         if !state.threads.is_empty() {
             let _ = writeln!(out, "\nThreads ({}):", state.threads.len());
             for t in state.threads.iter().take(20) {
@@ -134,7 +143,50 @@ impl Editor {
                 } else {
                     " "
                 };
-                let _ = writeln!(out, "  {marker} #{}: {}", t.id, t.name);
+                let mut meta = Vec::new();
+                if t.deadlocked == Some(true) {
+                    meta.push("DEADLOCKED".to_string());
+                }
+                if let Some(status) = t.status.as_deref().filter(|s| !s.is_empty()) {
+                    meta.push(status.to_string());
+                }
+                if let Some(mon) = t.contended_monitor.as_deref().filter(|m| !m.is_empty()) {
+                    meta.push(format!("waiting on {mon}"));
+                }
+                if meta.is_empty() {
+                    let _ = writeln!(out, "  {marker} #{}: {}", t.id, t.name);
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "  {marker} #{}: {} [{}]",
+                        t.id,
+                        t.name,
+                        meta.join(", ")
+                    );
+                }
+            }
+        }
+
+        if !state.step_in_targets.is_empty() {
+            let _ = writeln!(out, "\nStep-In Targets ({}):", state.step_in_targets.len());
+            for target in state.step_in_targets.iter().take(15) {
+                let _ = writeln!(out, "  [{}] {}", target.id, target.label);
+            }
+        }
+
+        if !state.data_watchpoints.is_empty() {
+            let _ = writeln!(out, "\nWatchpoints ({}):", state.data_watchpoints.len());
+            for wp in &state.data_watchpoints {
+                let verified = if wp.verified {
+                    "verified"
+                } else {
+                    "unverified"
+                };
+                let _ = writeln!(
+                    out,
+                    "  {} [{}] ({verified})",
+                    wp.description, wp.access_type
+                );
             }
         }
 
@@ -495,7 +547,42 @@ impl Editor {
                 if !self.is_debug_stopped() {
                     return ToolResult::Error("Debugger is not currently stopped.".to_string());
                 }
-                self.dap_manager.queue(PendingDebugAction::StepIn);
+                if let Some(target_id) = args.get("target_id").and_then(|v| v.as_u64()) {
+                    self.dap_manager
+                        .queue(PendingDebugAction::StepInTarget { target_id });
+                } else {
+                    self.dap_manager.queue(PendingDebugAction::StepIn);
+                }
+            }
+            "run_to_cursor" => {
+                if !self.is_debug_stopped() {
+                    return ToolResult::Error("Debugger is not currently stopped.".to_string());
+                }
+                let Some(line) = args
+                    .get("line")
+                    .and_then(|v| v.as_u64())
+                    .filter(|&l| l >= 1)
+                else {
+                    return ToolResult::Error(
+                        "'line' (1-based integer >= 1) is required for action='run_to_cursor'."
+                            .to_string(),
+                    );
+                };
+                let path = if let Some(raw) = args.get("path").and_then(|v| v.as_str()) {
+                    match self.resolve_debug_path(raw) {
+                        Ok(p) => p,
+                        Err(e) => return ToolResult::Error(e),
+                    }
+                } else if let Some(current) = self.buffer().file_path() {
+                    PathBuf::from(current)
+                } else {
+                    return ToolResult::Error(
+                        "'path' is required for action='run_to_cursor' when no file is open."
+                            .to_string(),
+                    );
+                };
+                self.dap_manager
+                    .queue(PendingDebugAction::RunToCursor { path, line });
             }
             "step_out" => {
                 if !self.is_debug_stopped() {
@@ -802,6 +889,181 @@ impl Editor {
             }
         }
     }
+
+    fn handle_debug_watchpoint_tool(&mut self, args: &serde_json::Value) -> ToolResult {
+        let Some(action) = args.get("action").and_then(|v| v.as_str()) else {
+            return ToolResult::Error("'action' is required".to_string());
+        };
+        match action {
+            "list" => {
+                if self.dap_manager.state.data_watchpoints.is_empty() {
+                    return ToolResult::Success("Watchpoints: none".to_string());
+                }
+                let lines = self
+                    .dap_manager
+                    .state
+                    .data_watchpoints
+                    .iter()
+                    .map(|wp| {
+                        format!(
+                            "  {} [{}] (dataId={}, {})",
+                            wp.description,
+                            wp.access_type,
+                            wp.data_id,
+                            if wp.verified {
+                                "verified"
+                            } else {
+                                "unverified"
+                            }
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                ToolResult::Success(format!(
+                    "Watchpoints ({}):\n{lines}",
+                    self.dap_manager.state.data_watchpoints.len()
+                ))
+            }
+            "clear" => {
+                self.dap_manager.state.data_watchpoints.clear();
+                if self.dap_manager.is_active()
+                    && self.dap_manager.supports_data_breakpoints() == Some(true)
+                {
+                    if let Err(e) = self
+                        .dap_manager
+                        .sync_watchpoints_sync(Vec::new(), SYNC_EVAL_TIMEOUT)
+                    {
+                        return ToolResult::Error(format!("Failed to clear watchpoints: {e}"));
+                    }
+                }
+                self.mark_dirty();
+                ToolResult::Success("Cleared all watchpoints.".to_string())
+            }
+            "remove" => {
+                let Some(target) = args.get("target").and_then(|v| v.as_str()).map(str::trim)
+                else {
+                    return ToolResult::Error(
+                        "'target' is required for action='remove'.".to_string(),
+                    );
+                };
+                if target.is_empty() {
+                    return ToolResult::Error("'target' must be non-empty.".to_string());
+                }
+                let before = self.dap_manager.state.data_watchpoints.len();
+                self.dap_manager.state.data_watchpoints.retain(|wp| {
+                    wp.target != target && wp.description != target && wp.data_id != target
+                });
+                if self.dap_manager.state.data_watchpoints.len() == before {
+                    return ToolResult::Error(format!("No active watchpoint matching '{target}'."));
+                }
+                if self.dap_manager.is_active()
+                    && self.dap_manager.supports_data_breakpoints() == Some(true)
+                {
+                    let remaining = self
+                        .dap_manager
+                        .state
+                        .data_watchpoints
+                        .iter()
+                        .map(|wp| wp.to_dap())
+                        .collect();
+                    if let Err(e) = self
+                        .dap_manager
+                        .sync_watchpoints_sync(remaining, SYNC_EVAL_TIMEOUT)
+                    {
+                        return ToolResult::Error(format!("Failed to sync watchpoints: {e}"));
+                    }
+                }
+                self.mark_dirty();
+                ToolResult::Success(format!("Removed watchpoint '{target}'."))
+            }
+            "add" => {
+                if !self.dap_manager.is_active() {
+                    return ToolResult::Error("No active debug session.".to_string());
+                }
+                if self.dap_manager.supports_data_breakpoints() != Some(true) {
+                    return ToolResult::Error(
+                        "Active debug adapter does not support field watchpoints (supportsDataBreakpoints=false)."
+                            .to_string(),
+                    );
+                }
+                let Some(target) = args.get("target").and_then(|v| v.as_str()).map(str::trim)
+                else {
+                    return ToolResult::Error("'target' is required for action='add'.".to_string());
+                };
+                if target.is_empty() {
+                    return ToolResult::Error("'target' must be non-empty.".to_string());
+                }
+                let access_type = args
+                    .get("access_type")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("write")
+                    .to_string();
+                let condition = args
+                    .get("condition")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let hit_condition = args
+                    .get("hit_condition")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let variables_reference =
+                    self.dap_manager
+                        .state
+                        .variables
+                        .iter()
+                        .find_map(|(&var_ref, vars)| {
+                            vars.iter().any(|v| v.name == target).then_some(var_ref)
+                        });
+                let frame_id = self.selected_frame_id();
+                match self.dap_manager.add_watchpoint_sync(
+                    target.to_string(),
+                    access_type.clone(),
+                    variables_reference,
+                    frame_id,
+                    condition.clone(),
+                    hit_condition.clone(),
+                    SYNC_EVAL_TIMEOUT,
+                ) {
+                    Ok((info, verified_bps)) => {
+                        let Some(data_id) = info.data_id else {
+                            return ToolResult::Error(format!(
+                                "Adapter could not create watchpoint for '{target}'"
+                            ));
+                        };
+                        let description = if info.description.is_empty() {
+                            target.to_string()
+                        } else {
+                            info.description
+                        };
+                        let wps = &mut self.dap_manager.state.data_watchpoints;
+                        wps.retain(|wp| wp.data_id != data_id);
+                        wps.push(crate::dap::state::DataWatchpointState {
+                            data_id: data_id.clone(),
+                            target: target.to_string(),
+                            description: description.clone(),
+                            access_type: access_type.clone(),
+                            condition,
+                            hit_condition,
+                            verified: true,
+                        });
+                        for (wp, reply) in wps.iter_mut().zip(verified_bps.iter()) {
+                            wp.verified = reply.verified;
+                        }
+                        self.mark_dirty();
+                        ToolResult::Success(format!(
+                            "Watchpoint active on {description} ({access_type}, dataId={data_id})."
+                        ))
+                    }
+                    Err(e) => ToolResult::Error(format!("Failed to add watchpoint: {e}")),
+                }
+            }
+            other => ToolResult::Error(format!("unknown debug_watchpoint action '{other}'")),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -827,6 +1089,7 @@ mod tests {
             "debug_eval",
             "debug_set_variable",
             "debug_reload",
+            "debug_watchpoint",
         ] {
             assert!(
                 registry.get(name).is_some(),
@@ -924,6 +1187,8 @@ mod tests {
         state.threads = vec![DapThread {
             id: 1,
             name: "main".to_string(),
+            status: Some("RUNNING".to_string()),
+            ..Default::default()
         }];
         state.stack_frames = vec![DapStackFrame {
             id: 100,
@@ -931,6 +1196,7 @@ mod tests {
             source: Some(DapSourceResponse {
                 name: Some("Main.java".to_string()),
                 path: Some("/proj/Main.java".to_string()),
+                source_reference: None,
             }),
             line: 14,
             column: 1,
@@ -1094,5 +1360,102 @@ mod tests {
             .decorations
             .iter_all()
             .any(|(_, d)| d.source == DecorationSource::DebugValue));
+    }
+
+    #[test]
+    fn debug_state_renders_deadlocks_step_targets_watchpoints_and_virtual_sources() {
+        let mut editor = Editor::with_content(
+            "class Main {}
+",
+        );
+        {
+            let state = &mut editor.dap_manager.state;
+            state.session_active = true;
+            state.is_running = false;
+            state.stopped_thread = Some(1);
+            state.stop_reason = Some("breakpoint".to_string());
+            state.threads = vec![DapThread {
+                id: 1,
+                name: "worker-1".to_string(),
+                status: Some("MONITOR".to_string()),
+                suspended: Some(false),
+                contended_monitor: Some("java.lang.Object@1".to_string()),
+                owned_monitors_count: Some(1),
+                deadlocked: Some(true),
+            }];
+            state.deadlocks = vec![crate::dap::types::DapThreadDeadlock {
+                thread_ids: vec![1, 2],
+                thread_names: vec!["worker-1".into(), "worker-2".into()],
+                description: "Deadlock cycle: worker-1 -> worker-2 -> worker-1".into(),
+            }];
+            state.step_in_targets = vec![crate::dap::types::DapStepInTarget {
+                id: 3,
+                label: "helper()".into(),
+                line: Some(12),
+                column: Some(9),
+            }];
+            state
+                .data_watchpoints
+                .push(crate::dap::state::DataWatchpointState {
+                    data_id: "field:Counter#value".into(),
+                    target: "Counter.value".into(),
+                    description: "Counter.value".into(),
+                    access_type: "write".into(),
+                    condition: None,
+                    hit_condition: None,
+                    verified: true,
+                });
+            state.stack_frames = vec![DapStackFrame {
+                id: 10,
+                name: "java.util.ArrayList.add".into(),
+                source: Some(DapSourceResponse {
+                    name: Some("ArrayList.java".into()),
+                    path: None,
+                    source_reference: Some(42),
+                }),
+                line: 2,
+                column: 1,
+                can_restart: None,
+            }];
+            state.update_execution_position();
+        }
+
+        let snapshot = editor.format_debug_state_snapshot(10);
+        assert!(snapshot.contains("Deadlocks (1):"));
+        assert!(snapshot.contains("Deadlock cycle: worker-1 -> worker-2 -> worker-1"));
+        assert!(snapshot.contains("DEADLOCKED, MONITOR, waiting on java.lang.Object@1"));
+        assert!(snapshot.contains("Step-In Targets (1):"));
+        assert!(snapshot.contains("[3] helper()"));
+        assert!(snapshot.contains("Watchpoints (1):"));
+        assert!(snapshot.contains("Counter.value [write] (verified)"));
+
+        // Opening a virtual debug source via DAP `source` creates a read-only scratch
+        // buffer and matches `execution_line_in_current_buffer()`.
+        editor.open_virtual_debug_source(
+            "ArrayList.java",
+            "package java.util;
+public class ArrayList {}
+",
+            2,
+        );
+        assert!(editor.buffer().is_scratch());
+        assert!(editor.buffer().is_read_only());
+        assert_eq!(editor.buffer().cursor().line(), 1);
+        assert_eq!(editor.execution_line_in_current_buffer(), Some(2));
+
+        // Watchpoint list & remove tools work without needing a live adapter.
+        match editor.execute_debug_tool("debug_watchpoint", &serde_json::json!({"action": "list"}))
+        {
+            ToolResult::Success(msg) => assert!(msg.contains("Counter.value [write]")),
+            other => panic!("expected Success, got {other:?}"),
+        }
+        match editor.execute_debug_tool(
+            "debug_watchpoint",
+            &serde_json::json!({"action": "remove", "target": "Counter.value"}),
+        ) {
+            ToolResult::Success(msg) => assert!(msg.contains("Removed watchpoint")),
+            other => panic!("expected Success, got {other:?}"),
+        }
+        assert!(editor.dap_manager.state.data_watchpoints.is_empty());
     }
 }

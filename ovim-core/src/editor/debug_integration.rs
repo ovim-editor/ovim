@@ -352,7 +352,7 @@ impl Editor {
                 self.toggle_exception_filter_at(index);
             }
             RowKind::Thread { id, .. } => self.select_debug_thread(id),
-            RowKind::Header | RowKind::Note => {}
+            RowKind::Watchpoint { .. } | RowKind::Header | RowKind::Note => {}
         }
         self.mark_dirty();
     }
@@ -413,7 +413,12 @@ impl Editor {
             RowKind::Watch { index, .. } => {
                 self.remove_watch(index);
             }
-            _ => self.set_status_message("Nothing to delete here (breakpoints and watches only)"),
+            RowKind::Watchpoint { index, .. } => {
+                self.remove_data_watchpoint_at(index);
+            }
+            _ => self.set_status_message(
+                "Nothing to delete here (breakpoints, watches, and watchpoints only)",
+            ),
         }
         self.mark_dirty();
     }
@@ -554,6 +559,91 @@ impl Editor {
         self.mark_dirty();
     }
 
+    // ---- Field / data watchpoints ----
+
+    /// Removes the active field watchpoint at `index` and syncs with the adapter.
+    pub fn remove_data_watchpoint_at(&mut self, index: usize) {
+        if index < self.dap_manager.state.data_watchpoints.len() {
+            let removed = self.dap_manager.state.data_watchpoints.remove(index);
+            if self.dap_manager.is_active() {
+                self.dap_manager
+                    .queue(crate::dap::PendingDebugAction::SyncWatchpoints);
+            }
+            self.set_status_message(format!("Removed watchpoint on {}", removed.description));
+            self.mark_dirty();
+        }
+    }
+
+    /// Removes a watchpoint matching `target` (by `target`, `description`, or `data_id`).
+    pub fn remove_data_watchpoint(&mut self, target: &str) -> bool {
+        let before = self.dap_manager.state.data_watchpoints.len();
+        self.dap_manager
+            .state
+            .data_watchpoints
+            .retain(|wp| wp.target != target && wp.description != target && wp.data_id != target);
+        let removed = self.dap_manager.state.data_watchpoints.len() != before;
+        if removed {
+            if self.dap_manager.is_active() {
+                self.dap_manager
+                    .queue(crate::dap::PendingDebugAction::SyncWatchpoints);
+            }
+            self.mark_dirty();
+        }
+        removed
+    }
+
+    /// Clears all active field watchpoints and syncs with the adapter.
+    pub fn clear_data_watchpoints(&mut self) {
+        self.dap_manager.state.data_watchpoints.clear();
+        if self.dap_manager.is_active() {
+            self.dap_manager
+                .queue(crate::dap::PendingDebugAction::SyncWatchpoints);
+        }
+        self.mark_dirty();
+    }
+
+    /// Opens or reuses a read-only virtual debug buffer (from standard DAP `source`)
+    /// and positions the cursor on the 1-based `line`.
+    pub fn open_virtual_debug_source(&mut self, name: &str, content: &str, line_1based: u64) {
+        let display_name = format!("[dap] {name}");
+        let virtual_path = format!("[dap]/{name}");
+        let existing_index = self.buffers.iter().position(|buf| {
+            buf.is_scratch()
+                && (buf.display_name() == Some(display_name.as_str())
+                    || buf.file_path().is_some_and(|p| p.ends_with(&virtual_path)))
+        });
+        if let Some(index) = existing_index {
+            self.switch_to_buffer(index);
+            if self.buffer().rope() != content {
+                let mut buffer = crate::buffer::Buffer::new_from_str(content);
+                buffer.set_scratch(true);
+                buffer.set_read_only(true);
+                buffer.set_modifiable(false);
+                buffer.set_display_name(display_name);
+                buffer.set_file_path(virtual_path);
+                buffer.set_language_catalog(self.language_catalog.clone());
+                self.buffers[index] = buffer;
+            }
+        } else {
+            let mut buffer = crate::buffer::Buffer::new_from_str(content);
+            buffer.set_scratch(true);
+            buffer.set_read_only(true);
+            buffer.set_modifiable(false);
+            buffer.set_display_name(display_name);
+            buffer.set_file_path(virtual_path);
+            self.add_buffer(buffer);
+            self.lsp.state.needs_lsp_init = false;
+        }
+        let line = line_1based.saturating_sub(1) as usize;
+        self.buffer_mut()
+            .cursor_mut()
+            .set_position(line, crate::unicode::GraphemeCol::ZERO);
+        self.buffer_mut().validate_cursor_position();
+        self.center_cursor_in_viewport();
+        self.refresh_debug_inline_values();
+        self.mark_dirty();
+    }
+
     // ---- Exception breakpoints ----
 
     fn toggle_exception_filter_at(&mut self, index: usize) {
@@ -654,22 +744,50 @@ impl Editor {
         }
     }
 
-    /// Opens the frame's source file (when it has one) and puts the cursor on
-    /// its line.
+    /// Opens the frame's source file (or fetches virtual library/disassembled
+    /// source via standard DAP `source` when `sourceReference > 0`) and puts
+    /// the cursor on its line.
     pub(super) fn show_frame_source(&mut self, index: usize) {
-        let Some(frame) = self.dap_manager.state.stack_frames.get(index) else {
+        let Some(frame) = self.dap_manager.state.stack_frames.get(index).cloned() else {
             return;
         };
-        let line = frame.line.saturating_sub(1) as usize;
-        let Some(path) = frame.source.as_ref().and_then(|s| s.path.clone()) else {
+        let Some(source) = frame.source.as_ref() else {
             return;
         };
-        if self.load_file(&path).is_ok() {
-            self.buffer_mut()
-                .cursor_mut()
-                .set_position(line, crate::unicode::GraphemeCol::ZERO);
-            self.buffer_mut().validate_cursor_position();
-            self.refresh_debug_inline_values();
+        let line_0based = frame.line.saturating_sub(1) as usize;
+        if let Some(path) = source.path.as_deref() {
+            if source.source_reference.unwrap_or(0) == 0 || Path::new(path).exists() {
+                if self.load_file(path).is_ok() {
+                    self.buffer_mut()
+                        .cursor_mut()
+                        .set_position(line_0based, crate::unicode::GraphemeCol::ZERO);
+                    self.buffer_mut().validate_cursor_position();
+                    self.refresh_debug_inline_values();
+                    return;
+                }
+            }
+        }
+        if let Some(source_reference) = source.source_reference.filter(|&r| r > 0) {
+            let name = source
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("source-{source_reference}"));
+            if let Some((cached_name, content, _mime)) = self
+                .dap_manager
+                .state
+                .virtual_sources
+                .get(&source_reference)
+                .cloned()
+            {
+                self.open_virtual_debug_source(&cached_name, &content, frame.line);
+            } else {
+                self.dap_manager
+                    .queue(crate::dap::PendingDebugAction::FetchSource {
+                        source_reference,
+                        name,
+                        line: frame.line,
+                    });
+            }
         }
     }
 
@@ -757,8 +875,12 @@ impl Editor {
     /// the buffer being shown (the marker belongs to that buffer only).
     pub fn execution_line_in_current_buffer(&self) -> Option<u64> {
         let (file, line) = self.execution_position()?;
-        let current = Path::new(self.buffer().file_path()?);
-        (file == current).then_some(line)
+        let current_str = self.buffer().file_path()?;
+        let current = Path::new(current_str);
+        let matches_virtual = file
+            .to_str()
+            .is_some_and(|f| f.starts_with("[dap]/") && current_str.ends_with(f));
+        (file == current || matches_virtual).then_some(line)
     }
 
     /// Returns the current execution file and line (1-based), if any.

@@ -291,6 +291,7 @@ pub(crate) enum EditorBridgeTool {
     DebugEval,
     DebugSetVariable,
     DebugReload,
+    DebugWatchpoint,
 }
 
 impl ToolRegistry {

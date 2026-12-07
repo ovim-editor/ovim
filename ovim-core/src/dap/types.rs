@@ -35,11 +35,48 @@ pub struct DapBreakpoint {
     pub line: Option<u64>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DapThread {
     pub id: u64,
     pub name: String,
+    /// Optional live thread status (e.g. `RUNNING`, `MONITOR`, `WAIT`, `SLEEPING`, `ZOMBIE`).
+    #[serde(default)]
+    pub status: Option<String>,
+    /// Optional indicator of whether the thread is currently suspended.
+    #[serde(default)]
+    pub suspended: Option<bool>,
+    /// Optional description of the monitor/lock this thread is waiting on.
+    #[serde(default)]
+    pub contended_monitor: Option<String>,
+    /// Optional count of monitors/locks currently owned by this thread.
+    #[serde(default)]
+    pub owned_monitors_count: Option<usize>,
+    /// Optional flag indicating this thread is part of a detected deadlock cycle.
+    #[serde(default)]
+    pub deadlocked: Option<bool>,
+}
+
+/// One detected deadlock cycle returned alongside DAP `threads` by deadlock-aware adapters.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DapThreadDeadlock {
+    #[serde(default)]
+    pub thread_ids: Vec<u64>,
+    #[serde(default)]
+    pub thread_names: Vec<String>,
+    #[serde(default)]
+    pub description: String,
+}
+
+/// Response body for standard DAP `threads`, including optional `deadlocks` metadata.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DapThreadsResponse {
+    #[serde(default)]
+    pub threads: Vec<DapThread>,
+    #[serde(default)]
+    pub deadlocks: Vec<DapThreadDeadlock>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -70,13 +107,52 @@ pub struct DapStepInTarget {
     pub column: Option<u64>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DapSourceResponse {
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
     pub path: Option<String>,
+    /// Non-zero when source content must be fetched via standard DAP `source`.
+    #[serde(default)]
+    pub source_reference: Option<u64>,
+}
+
+/// Response body for standard DAP `source` (virtual library/disassembled sources).
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DapSourceContent {
+    pub content: String,
+    #[serde(default)]
+    pub mime_type: Option<String>,
+}
+
+/// Response body for standard DAP `dataBreakpointInfo`.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DapDataBreakpointInfo {
+    #[serde(default)]
+    pub data_id: Option<String>,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub access_types: Option<Vec<String>>,
+    #[serde(default)]
+    pub can_persist: Option<bool>,
+}
+
+/// One field/data watchpoint sent in standard DAP `setDataBreakpoints`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DapDataBreakpoint {
+    pub data_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hit_condition: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -124,6 +200,9 @@ pub struct DapCapabilities {
     /// Standard DAP capability: adapter supports `stepInTargets` (Smart Step Into).
     #[serde(default)]
     pub supports_step_in_targets_request: bool,
+    /// Standard DAP capability: adapter supports `dataBreakpointInfo` & `setDataBreakpoints`.
+    #[serde(default)]
+    pub supports_data_breakpoints: bool,
     /// Checkboxes the client may show for "break on exceptions".
     #[serde(default)]
     pub exception_breakpoint_filters: Vec<DapExceptionFilter>,
@@ -277,5 +356,57 @@ mod tests {
             hyperion_hcr.not_loaded_classes,
             vec!["com.example.Unused".to_string()]
         );
+    }
+
+    #[test]
+    fn deserializes_data_breakpoints_virtual_sources_and_thread_deadlocks() {
+        let caps: DapCapabilities = serde_json::from_value(serde_json::json!({
+            "supportsDataBreakpoints": true
+        }))
+        .unwrap();
+        assert!(caps.supports_data_breakpoints);
+
+        let info: DapDataBreakpointInfo = serde_json::from_value(serde_json::json!({
+            "dataId": "field:com.example.Counter#value",
+            "description": "com.example.Counter.value",
+            "accessTypes": ["read", "write", "readWrite"],
+            "canPersist": true
+        }))
+        .unwrap();
+        assert_eq!(
+            info.data_id.as_deref(),
+            Some("field:com.example.Counter#value")
+        );
+        assert_eq!(info.can_persist, Some(true));
+
+        let src: DapSourceResponse = serde_json::from_value(serde_json::json!({
+            "name": "ArrayList.java",
+            "sourceReference": 7
+        }))
+        .unwrap();
+        assert_eq!(src.source_reference, Some(7));
+
+        let threads: DapThreadsResponse = serde_json::from_value(serde_json::json!({
+            "threads": [{
+                "id": 1,
+                "name": "worker-1",
+                "status": "MONITOR",
+                "suspended": false,
+                "contendedMonitor": "java.lang.Object@42",
+                "ownedMonitorsCount": 1,
+                "deadlocked": true
+            }],
+            "deadlocks": [{
+                "threadIds": [1, 2],
+                "threadNames": ["worker-1", "worker-2"],
+                "description": "Deadlock cycle: worker-1 -> worker-2 -> worker-1"
+            }]
+        }))
+        .unwrap();
+        assert_eq!(threads.threads.len(), 1);
+        assert_eq!(threads.threads[0].status.as_deref(), Some("MONITOR"));
+        assert_eq!(threads.threads[0].deadlocked, Some(true));
+        assert_eq!(threads.deadlocks.len(), 1);
+        assert_eq!(threads.deadlocks[0].thread_ids, vec![1, 2]);
     }
 }
