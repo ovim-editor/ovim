@@ -877,6 +877,7 @@ pub(super) fn debug_panel(editor: &Editor) -> Option<GuiDebugPanel> {
         reason: debug.stop_reason.clone(),
         execution_line: debug.execution_line,
         supports_restart_frame: editor.dap_manager().supports_restart_frame() == Some(true),
+        supports_step_back: editor.dap_manager().supports_step_back() == Some(true),
         supports_redefine_classes: editor.dap_manager().supports_redefine_classes() == Some(true),
         supports_data_breakpoints: editor.dap_manager().supports_data_breakpoints() == Some(true),
         supports_step_in_targets: editor.dap_manager().supports_step_in_targets() == Some(true),

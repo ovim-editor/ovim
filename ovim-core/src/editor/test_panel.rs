@@ -273,9 +273,143 @@ impl Editor {
             (false, Some(s)) => format!("✗ Tests failed in {} ({})", elapsed, s),
             (false, None) => format!("✗ Tests failed in {}", elapsed),
         };
+        self.apply_inline_test_decorations_from_envelope(envelope);
         self.set_status_message(status);
         self.mark_dirty();
         true
+    }
+
+    /// Paint end-of-line `DecorationSource::TestResult` badges (`✓ 3ms` / `✗ <msg>`)
+    /// directly onto test method lines in the active buffer from a structured
+    /// test result JSON envelope (returned by `hyperion.runTest`,
+    /// `hyperion.runImpactedTests`, or `hyperion.verifyChange`).
+    pub(crate) fn apply_inline_test_decorations_from_envelope(
+        &mut self,
+        envelope: &serde_json::Value,
+    ) {
+        use crate::color::Color;
+        use crate::editor::decoration::{
+            Decoration, DecorationPlacement, DecorationSource, DecorationStyle,
+        };
+
+        let Some(tests) = envelope.get("tests").and_then(|v| v.as_array()) else {
+            return;
+        };
+
+        let active_path = self.buffer().file_path().map(PathBuf::from);
+        let active_canon = active_path
+            .as_deref()
+            .and_then(|p| p.canonicalize().ok())
+            .or_else(|| active_path.clone());
+        let active_stem = active_path
+            .as_deref()
+            .and_then(|p| p.file_stem())
+            .and_then(|s| s.to_str())
+            .map(str::to_string);
+
+        let rope = self.buffer().rope().clone();
+        let line_count = rope.len_lines();
+        let version = self.buffer().version();
+
+        let mut decorations = Vec::new();
+        for item in tests {
+            let Some(obj) = item.as_object() else {
+                continue;
+            };
+            let Some(line_u64) = obj.get("line").and_then(|v| v.as_u64()) else {
+                continue;
+            };
+            let line_idx = line_u64 as usize;
+            if line_idx >= line_count {
+                continue;
+            }
+
+            // Filter to tests belonging to the currently open buffer when URI or className is given.
+            let matches_buffer = if let Some(uri_str) = obj.get("uri").and_then(|v| v.as_str()) {
+                let item_path = uri_str
+                    .strip_prefix("file://")
+                    .map(PathBuf::from)
+                    .map(|p| p.canonicalize().unwrap_or(p));
+                match (&active_canon, item_path) {
+                    (Some(cur), Some(item_p)) => *cur == item_p,
+                    _ => true,
+                }
+            } else if let (Some(stem), Some(cls)) = (
+                active_stem.as_deref(),
+                obj.get("className").and_then(|v| v.as_str()),
+            ) {
+                let simple = cls.rsplit('.').next().unwrap_or(cls);
+                simple == stem
+            } else {
+                true
+            };
+            if !matches_buffer {
+                continue;
+            }
+
+            let status = obj
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or_else(|| {
+                    if obj.get("passed").and_then(|v| v.as_bool()).unwrap_or(false) {
+                        "passed"
+                    } else if obj
+                        .get("skipped")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                    {
+                        "skipped"
+                    } else {
+                        "failed"
+                    }
+                });
+            let duration_ms = obj.get("durationMs").and_then(|v| v.as_u64());
+            let (text, fg) = match status {
+                "passed" => {
+                    let badge = match duration_ms {
+                        Some(ms) => format!("  ✓ {ms}ms"),
+                        None => "  ✓ pass".to_string(),
+                    };
+                    (badge, Color::Green)
+                }
+                "skipped" => ("  - skipped".to_string(), Color::DarkGray),
+                _ => {
+                    let msg = obj
+                        .get("failureMessage")
+                        .and_then(|v| v.as_str())
+                        .or_else(|| obj.get("failureClass").and_then(|v| v.as_str()))
+                        .unwrap_or("failed");
+                    let first = msg.lines().next().unwrap_or(msg).trim();
+                    let short: String = if first.chars().count() > 48 {
+                        format!("{}…", first.chars().take(47).collect::<String>())
+                    } else {
+                        first.to_string()
+                    };
+                    let badge = match duration_ms {
+                        Some(ms) => format!("  ✗ {short} ({ms}ms)"),
+                        None => format!("  ✗ {short}"),
+                    };
+                    (badge, Color::Red)
+                }
+            };
+
+            decorations.push(Decoration {
+                placement: DecorationPlacement::EndOfLine {
+                    char_offset: rope.line_to_char(line_idx),
+                },
+                source: DecorationSource::TestResult,
+                display_width: crate::display::display_width(&text, 1),
+                text,
+                style: DecorationStyle::new(fg).with_italic(),
+                priority: 15,
+                source_version: version as u64,
+            });
+        }
+
+        if !decorations.is_empty() {
+            self.decorations
+                .replace_source(DecorationSource::TestResult, decorations, &rope);
+        }
     }
 }
 

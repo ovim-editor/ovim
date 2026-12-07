@@ -473,6 +473,13 @@ pub(crate) static COMMANDS: &[ExCommand] = &[
         &["TestVisit", "TV"],
         call!("Visiting last-tested position...", test_visit()),
     ),
+    ex(
+        &["TestImpacted", "TI"],
+        call!("Running impacted tests...", run_impacted_tests(false)),
+    ),
+    ex(&["TestWatch", "TW"], launch::test_watch).args(A::Text),
+    ex(&["VerifyChange", "Verify"], launch::verify_change),
+    ex(&["ChangeSignature", "ChangeSig"], launch::change_signature).args(A::Rest),
     ex(&["TestPanel", "TestToggle", "TP"], launch::test_panel),
     ex(&["TestOutput", "MakeOutput"], launch::test_output),
     ex(&["PanelSize"], launch::panel_size).args(A::Text),
@@ -501,7 +508,13 @@ pub(crate) static COMMANDS: &[ExCommand] = &[
         debug::step_in_target,
     )
     .args(A::Rest),
+    ex(&["DebugStepInPicker"], debug::step_in_picker),
     ex(&["DebugWatchpoint", "DebugWP"], debug::watchpoint).args(A::Rest),
+    ex(&["DebugWatchpointCursor"], debug::watchpoint_cursor),
+    ex(&["DebugStepBack"], debug::step_back),
+    ex(&["DebugReverseContinue"], debug::reverse_continue),
+    ex(&["DebugTrace"], debug::trace).args(A::Rest),
+    ex(&["DebugRuntimeInfo"], debug::runtime_info).args(A::Rest),
     // ---- sessions, workflows, AI ----
     ex(&["ai"], session::ai).args(A::Text),
     ex(&["workflow"], session::workflow).args(A::Text),

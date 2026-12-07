@@ -179,6 +179,19 @@ impl Picker {
         )
     }
 
+    /// Creates a fuzzy picker for DAP Smart Step Into (`stepInTargets`).
+    pub fn new_debug_step_in_targets(base_dir: PathBuf, items: Vec<(String, u64)>) -> Self {
+        let preferred_dir = base_dir.clone();
+        let (labels, ids): (Vec<String>, Vec<u64>) = items.into_iter().unzip();
+        Self::new_fuzzy_list(
+            base_dir,
+            preferred_dir,
+            Self::items_to_results(labels),
+            FuzzyListKind::DebugStepInTarget(ids),
+        )
+        .with_title("Smart Step Into")
+    }
+
     /// Creates the action picker for a server `window/showMessageRequest`
     pub fn new_message_actions(base_dir: PathBuf, items: Vec<String>) -> Self {
         let preferred_dir = base_dir.clone();

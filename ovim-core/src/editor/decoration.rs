@@ -82,6 +82,8 @@ pub enum DecorationSource {
     Fold,
     /// Inline live variable values shown while stopped in the debugger.
     DebugValue,
+    /// Inline test pass/fail/duration badges rendered next to test declarations.
+    TestResult,
 }
 
 /// Visual style for a decoration, independent of ratatui.

@@ -4014,6 +4014,21 @@ function App() {
                                 Run to cursor
                             </button>
                         </Show>
+                        <Show when={debug().supportsStepBack}>
+                            <button
+                                type="button"
+                                disabled={debug().running}
+                                title="Step back (time-travel) · :DebugStepBack"
+                                onClick={() => {
+                                    void mutate("gui_editor_command", {
+                                        command: "DebugStepBack",
+                                    });
+                                    queueMicrotask(focusEditorInput);
+                                }}
+                            >
+                                Step back
+                            </button>
+                        </Show>
                         <Show when={debug().supportsRestartFrame}>
                             <button
                                 type="button"
@@ -4071,7 +4086,10 @@ function App() {
                             (debug().stepInTargets?.length ?? 0) > 0
                         }
                     >
-                        <div class="debug-step-targets" aria-label="Smart Step Into targets">
+                        <div
+                            class="debug-step-targets"
+                            aria-label="Smart Step Into targets"
+                        >
                             <small>Step into:</small>
                             <For each={debug().stepInTargets ?? []}>
                                 {(target) => (
@@ -4199,10 +4217,10 @@ function App() {
                                                     : row.kind === "watchpoint"
                                                       ? "◈"
                                                       : row.expandable
-                                                      ? row.expanded
-                                                          ? "▾"
-                                                          : "▸"
-                                                      : ""}
+                                                        ? row.expanded
+                                                            ? "▾"
+                                                            : "▸"
+                                                        : ""}
                                         </span>
                                         <b>{row.label}</b>
                                         <Show when={row.value}>

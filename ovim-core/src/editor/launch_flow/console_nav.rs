@@ -88,6 +88,191 @@ impl Editor {
         self.set_status_message(format!("Running {name}..."));
     }
 
+    /// `:TestImpacted` (`<Space>ti`) and save-triggered continuous TDD (`:TestWatch`):
+    /// runs impacted tests via standard capability-gated LSP `workspace/executeCommand`
+    /// (`hyperion.runImpactedTests`). When `silent_if_unsupported` is true (save hook),
+    /// non-supporting servers stay quiet so general-purpose editing is unaffected.
+    pub fn run_impacted_tests(&mut self, silent_if_unsupported: bool) {
+        let Some(file) = self.buffer().file_path().map(PathBuf::from) else {
+            if !silent_if_unsupported {
+                self.set_status_message("Open a file first to run impacted tests");
+            }
+            return;
+        };
+        let Some(language_id) = self.language_id_for_path(&file.to_string_lossy()) else {
+            if !silent_if_unsupported {
+                self.set_status_message(format!("No language server for {}", file.display()));
+            }
+            return;
+        };
+        let Some(manager) = self.lsp_manager() else {
+            if !silent_if_unsupported {
+                self.set_status_message("LSP is not enabled");
+            }
+            return;
+        };
+        if tokio::runtime::Handle::try_current().is_err() {
+            if !silent_if_unsupported {
+                self.set_status_message("Cannot run impacted tests: no async runtime available");
+            }
+            return;
+        }
+        let Some(uri) = crate::lsp::uri_from_file_path(&file) else {
+            return;
+        };
+        let args = vec![serde_json::json!({ "uri": uri.as_str() })];
+        let (tx, rx) = oneshot::channel();
+        let command = if silent_if_unsupported {
+            "hyperion.runImpactedTests:watch".to_string()
+        } else {
+            "hyperion.runImpactedTests".to_string()
+        };
+        tokio::spawn(async move {
+            let result = lsp::execute_for_document(
+                manager,
+                &language_id,
+                &file,
+                "hyperion.runImpactedTests",
+                args,
+            )
+            .await;
+            let _ = tx.send((command, result));
+        });
+        self.launch.server_command = Some(rx);
+        if !silent_if_unsupported {
+            self.set_status_message("Running impacted tests...");
+        }
+    }
+
+    /// `:VerifyChange`: runs atomic proof-carrying verification (`hyperion.verifyChange`)
+    /// when advertised by the active LSP, or falls back to summarizing active LSP
+    /// diagnostics and the latest test run for general-purpose language servers.
+    pub fn verify_current_change(&mut self) {
+        let Some(file) = self.buffer().file_path().map(PathBuf::from) else {
+            self.set_status_message("Open a file first to verify changes");
+            return;
+        };
+        let Some(language_id) = self.language_id_for_path(&file.to_string_lossy()) else {
+            self.set_status_message(self.format_local_verify_summary());
+            return;
+        };
+        let Some(manager) = self.lsp_manager() else {
+            self.set_status_message(self.format_local_verify_summary());
+            return;
+        };
+        if tokio::runtime::Handle::try_current().is_err() {
+            self.set_status_message(self.format_local_verify_summary());
+            return;
+        }
+        let Some(uri) = crate::lsp::uri_from_file_path(&file) else {
+            self.set_status_message(self.format_local_verify_summary());
+            return;
+        };
+        let args = vec![serde_json::json!({
+            "uri": uri.as_str(),
+            "includeSecurity": true,
+            "runTests": true,
+        })];
+        let (tx, rx) = oneshot::channel();
+        tokio::spawn(async move {
+            let result = lsp::execute_for_document(
+                manager,
+                &language_id,
+                &file,
+                "hyperion.verifyChange",
+                args,
+            )
+            .await;
+            let _ = tx.send(("hyperion.verifyChange".to_string(), result));
+        });
+        self.launch.server_command = Some(rx);
+        self.set_status_message("Verifying change (diagnostics + security + impacted tests)...");
+    }
+
+    /// General-purpose fallback verification summary when the active LSP does not
+    /// advertise `hyperion.verifyChange`.
+    pub fn format_local_verify_summary(&self) -> String {
+        let mut errors = 0usize;
+        let mut warnings = 0usize;
+        for diag in &self.lsp.state.current_file_diagnostics {
+            match diag.severity {
+                Some(lsp_types::DiagnosticSeverity::ERROR) => errors += 1,
+                Some(lsp_types::DiagnosticSeverity::WARNING) => warnings += 1,
+                _ => {}
+            }
+        }
+        let test_part = match self.test_panel().latest() {
+            Some(run) => match run.status {
+                crate::editor::test_panel::TestRunStatus::Passed => {
+                    format!(
+                        " · tests passed{}",
+                        run.summary
+                            .as_deref()
+                            .map(|s| format!(" ({s})"))
+                            .unwrap_or_default()
+                    )
+                }
+                crate::editor::test_panel::TestRunStatus::Failed => " · tests failed".to_string(),
+                crate::editor::test_panel::TestRunStatus::Running => " · tests running".to_string(),
+                crate::editor::test_panel::TestRunStatus::Cancelled => {
+                    " · tests cancelled".to_string()
+                }
+            },
+            None => String::new(),
+        };
+        let debug_part = if self.dap_manager().is_active() {
+            let deadlocks = self.debug_state().deadlocks.len();
+            if deadlocks > 0 {
+                format!(" · {deadlocks} deadlock(s)")
+            } else {
+                " · debug active".to_string()
+            }
+        } else {
+            String::new()
+        };
+        let ok = errors == 0
+            && !matches!(
+                self.test_panel().latest().map(|r| r.status),
+                Some(crate::editor::test_panel::TestRunStatus::Failed)
+            )
+            && self.debug_state().deadlocks.is_empty();
+        if ok {
+            format!("✓ Verified · 0 errors · {warnings} warning(s){test_part}{debug_part}")
+        } else {
+            format!(
+                "✗ Check failed · {errors} error(s) · {warnings} warning(s){test_part}{debug_part}"
+            )
+        }
+    }
+
+    /// `:ChangeSignature [inspect | rename=<name> return=<type> remove=<i,j> reorder=<i,j> add=<Type:name[=default]>]`:
+    /// drives interactive cross-language Change Method Signature over standard LSP
+    /// `workspace/executeCommand` (`hyperion.changeSignature`) + `workspace/applyEdit`.
+    pub fn change_signature_command(&mut self, raw_args: &str) {
+        let Some(file) = self.buffer().file_path().map(PathBuf::from) else {
+            self.set_status_message("Open a file first to change a method signature");
+            return;
+        };
+        let Some(uri) = crate::lsp::uri_from_file_path(&file) else {
+            self.set_status_message("Invalid file path for Change Signature");
+            return;
+        };
+        let cursor = self.buffer().cursor();
+        let mut payload = match parse_change_signature_args(raw_args) {
+            Ok(obj) => obj,
+            Err(msg) => {
+                self.set_status_message(msg);
+                return;
+            }
+        };
+        payload["uri"] = serde_json::json!(uri.as_str());
+        payload["position"] = serde_json::json!({
+            "line": cursor.line() as u32,
+            "character": cursor.col().0 as u32,
+        });
+        self.lsp_execute_command("hyperion.changeSignature", vec![payload]);
+    }
+
     pub(super) fn poll_server_command(&mut self) -> bool {
         let Some(rx) = self.launch.server_command.as_mut() else {
             return false;
@@ -101,9 +286,124 @@ impl Editor {
             }
         };
         self.launch.server_command = None;
+        let is_watch_impacted = command == "hyperion.runImpactedTests:watch";
         match result {
-            Err(message) => self.set_status_message(format!("{command} failed: {message}")),
+            Err(message) => {
+                if command == "hyperion.verifyChange" {
+                    // Graceful general-purpose fallback when LSP doesn't advertise hyperion.verifyChange.
+                    self.set_status_message(self.format_local_verify_summary());
+                } else if !is_watch_impacted {
+                    self.set_status_message(format!("{command} failed: {message}"));
+                }
+            }
             Ok(value) => {
+                if command == "hyperion.runImpactedTests" || is_watch_impacted {
+                    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+                    let source_file = self.buffer().file_path().map(PathBuf::from);
+                    let elapsed_ms = value.get("elapsedMs").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let total = value.get("total").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let passed = value.get("passed").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let failed = value.get("failed").and_then(|v| v.as_u64()).unwrap_or(0);
+
+                    if total > 0 {
+                        if !is_watch_impacted || failed > 0 {
+                            self.record_structured_test_run(
+                                "impacted",
+                                "hyperion.runImpactedTests".to_string(),
+                                cwd,
+                                source_file.as_deref(),
+                                std::time::Duration::from_millis(elapsed_ms),
+                                &value,
+                            );
+                        } else {
+                            self.apply_inline_test_decorations_from_envelope(&value);
+                        }
+                        if failed == 0 {
+                            self.set_status_message(format!(
+                                "✓ Impacted tests: {passed}/{total} passed ({elapsed_ms}ms)"
+                            ));
+                        } else {
+                            self.set_status_message(format!(
+                                "✗ Impacted tests: {failed}/{total} failed ({elapsed_ms}ms)"
+                            ));
+                        }
+                    } else if !is_watch_impacted {
+                        let msg = value
+                            .get("summary")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("No impacted tests discovered");
+                        self.set_status_message(msg.to_string());
+                    }
+                    self.mark_dirty();
+                    return true;
+                }
+
+                if command == "hyperion.verifyChange" {
+                    if let Some(tests) = value.get("tests") {
+                        self.apply_inline_test_decorations_from_envelope(tests);
+                    }
+                    let badge = value
+                        .get("proofBadge")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| self.format_local_verify_summary());
+                    let verified = value
+                        .get("verified")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    if !verified {
+                        let pretty =
+                            serde_json::to_string_pretty(&value).unwrap_or_else(|_| badge.clone());
+                        self.open_scratch_buffer("VerifyChange", &pretty);
+                    }
+                    self.set_status_message(badge);
+                    self.mark_dirty();
+                    return true;
+                }
+
+                if command == "hyperion.changeSignature" {
+                    if value
+                        .get("inspected")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                    {
+                        let sig = value
+                            .get("signature")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("<signature>");
+                        let calls = value
+                            .get("callSitesCount")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0);
+                        self.set_status_message(format!(
+                            "Signature: {sig} ({calls} call site(s)) · :ChangeSignature rename=... return=... remove=0 reorder=1,0 add=Type:name"
+                        ));
+                        return true;
+                    }
+                    if value
+                        .get("applied")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                    {
+                        let old_sig = value
+                            .get("oldSignature")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let new_sig = value
+                            .get("newSignature")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let calls = value
+                            .get("callSitesUpdated")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0);
+                        self.set_status_message(format!(
+                            "✓ Change Signature: {old_sig} → {new_sig} ({calls} call site(s) updated)"
+                        ));
+                        return true;
+                    }
+                }
+
                 let compact = if value.is_null() {
                     String::new()
                 } else {
@@ -276,4 +576,82 @@ impl Editor {
         self.center_cursor_in_viewport();
         self.mark_dirty();
     }
+}
+
+/// Parse `:ChangeSignature` key=value arguments into the JSON payload expected
+/// by `hyperion.changeSignature`.
+pub(crate) fn parse_change_signature_args(raw: &str) -> Result<serde_json::Value, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("inspect") {
+        return Ok(serde_json::json!({ "action": "inspect" }));
+    }
+
+    let mut obj = serde_json::Map::new();
+    let mut add_params = Vec::new();
+    for token in trimmed.split_whitespace() {
+        let Some((key, val)) = token.split_once('=') else {
+            return Err(format!(
+                "Invalid :ChangeSignature token '{token}'. Expected rename=<n>, return=<T>, remove=<0,1>, reorder=<1,0>, or add=<Type:name[=default]>"
+            ));
+        };
+        match key {
+            "rename" | "name" | "newName" => {
+                obj.insert("newName".to_string(), serde_json::json!(val));
+            }
+            "return" | "returnType" | "newReturnType" => {
+                obj.insert("newReturnType".to_string(), serde_json::json!(val));
+            }
+            "remove" | "removeParameters" => {
+                let indices: Result<Vec<usize>, _> =
+                    val.split(',').map(|s| s.trim().parse::<usize>()).collect();
+                let indices = indices.map_err(|_| {
+                    format!("Invalid remove parameter indices '{val}'; expected comma-separated 0-based integers")
+                })?;
+                obj.insert("removeParameters".to_string(), serde_json::json!(indices));
+            }
+            "reorder" | "reorderParameters" => {
+                let order: Result<Vec<usize>, _> =
+                    val.split(',').map(|s| s.trim().parse::<usize>()).collect();
+                let order = order.map_err(|_| {
+                    format!("Invalid reorder indices '{val}'; expected comma-separated 0-based integers")
+                })?;
+                obj.insert("reorderParameters".to_string(), serde_json::json!(order));
+            }
+            "add" | "addParameter" => {
+                let (spec, default_val) = match val.split_once('=') {
+                    Some((lhs, rhs)) => (lhs, Some(rhs)),
+                    None => (val, None),
+                };
+                let Some((ty, name)) = spec.split_once(':') else {
+                    return Err(format!(
+                        "Invalid add spec '{val}'; expected add=Type:name or add=Type:name=defaultValue"
+                    ));
+                };
+                let mut entry = serde_json::json!({
+                    "type": ty,
+                    "name": name,
+                });
+                if let Some(def) = default_val {
+                    entry["defaultValue"] = serde_json::json!(def);
+                }
+                add_params.push(entry);
+            }
+            other => {
+                return Err(format!(
+                    "Unknown :ChangeSignature option '{other}'. Use rename=, return=, remove=, reorder=, or add="
+                ));
+            }
+        }
+    }
+    if !add_params.is_empty() {
+        obj.insert(
+            "addParameters".to_string(),
+            serde_json::Value::Array(add_params),
+        );
+    }
+    if obj.is_empty() {
+        return Ok(serde_json::json!({ "action": "inspect" }));
+    }
+    obj.insert("apply".to_string(), serde_json::json!(true));
+    Ok(serde_json::Value::Object(obj))
 }

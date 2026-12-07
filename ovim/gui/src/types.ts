@@ -413,6 +413,7 @@ export interface GuiDebugPanel {
     reason?: string;
     executionLine?: number;
     supportsRestartFrame?: boolean;
+    supportsStepBack?: boolean;
     supportsRedefineClasses?: boolean;
     supportsDataBreakpoints?: boolean;
     supportsStepInTargets?: boolean;

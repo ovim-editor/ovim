@@ -16,7 +16,7 @@
 //! `hyperion.runConfigurations` when it has no answer. Every source ends up
 //! as a [`LaunchPlan`]. Output of every stage streams into the run console.
 
-mod console_nav;
+pub(crate) mod console_nav;
 mod debug_session;
 mod reports;
 mod resolve;

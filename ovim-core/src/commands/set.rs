@@ -138,6 +138,12 @@ const BOOL_OPTIONS: &[BoolOption] = &[
             e.refresh_debug_inline_values();
         },
     },
+    BoolOption {
+        name: "test_watch",
+        alias: "testwatch",
+        get: |e| e.options.test_watch,
+        set: |e, v| e.options.test_watch = v,
+    },
 ];
 
 fn ok(message: Option<String>) -> CommandResult {

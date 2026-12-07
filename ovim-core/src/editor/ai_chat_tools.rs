@@ -859,6 +859,8 @@ impl Editor {
                 | "debug_set_variable"
                 | "debug_reload"
                 | "debug_watchpoint"
+                | "debug_trace"
+                | "verify_change"
         );
         let visible_buffer_read = matches!(
             tc.name.as_str(),
@@ -948,7 +950,7 @@ impl Editor {
                 "document_symbols" | "hover" | "goto_definition" => {
                     self.execute_lsp_tool(&tc.name, &tc.arguments)
                 }
-                "debug_state" => self.execute_debug_tool(&tc.name, &tc.arguments),
+                "debug_state" | "verify_change" => self.execute_debug_tool(&tc.name, &tc.arguments),
                 _ => {
                     let ctx = self.build_tool_execution_context();
                     self.execute_tool_call(tc, &ctx)
@@ -2106,6 +2108,11 @@ impl Editor {
                 };
                 (ToolSummaryKind::Other, label)
             }
+            "debug_trace" => {
+                let action = non_empty_arg(&tc.arguments, "action").unwrap_or("list");
+                (ToolSummaryKind::Read, format!("Debug trace: {action}"))
+            }
+            "verify_change" => (ToolSummaryKind::Read, "Verify change".to_string()),
             "Agent" | "Task" => {
                 let desc = non_empty_arg(&tc.arguments, "description")
                     .or_else(|| non_empty_arg(&tc.arguments, "prompt"));

@@ -18,7 +18,8 @@ pub(crate) use definitions::{
 
 use debug::{
     debug_breakpoint_def, debug_eval_def, debug_reload_def, debug_set_variable_def,
-    debug_start_def, debug_state_def, debug_step_def, debug_stop_def, debug_watchpoint_def,
+    debug_start_def, debug_state_def, debug_step_def, debug_stop_def, debug_trace_def,
+    debug_watchpoint_def, verify_change_def,
 };
 use definitions::{
     activate_skill_def, bash_def, compact_def, document_symbols_def, goto_definition_def,
@@ -173,6 +174,8 @@ pub fn register_builtins(registry: &mut ToolRegistry) {
         debug_watchpoint_def(),
         super::EditorBridgeTool::DebugWatchpoint,
     );
+    registry.register_editor_bridge(debug_trace_def(), super::EditorBridgeTool::DebugTrace);
+    registry.register_editor_bridge(verify_change_def(), super::EditorBridgeTool::VerifyChange);
     // External tools (dispatched via execute_external_tool)
     registry.register(bash_def());
     // Mutation tools (dispatched via execute_mutation_tool, not execute_builtin)
@@ -257,8 +260,10 @@ pub fn execute_builtin(
         | "debug_eval"
         | "debug_set_variable"
         | "debug_reload"
-        | "debug_watchpoint" => ToolResult::Error(format!(
-            "'{name}' is a debugger tool — must be dispatched via execute_debug_tool"
+        | "debug_watchpoint"
+        | "debug_trace"
+        | "verify_change" => ToolResult::Error(format!(
+            "'{name}' is a debugger/verification tool — must be dispatched via execute_debug_tool"
         )),
         "bash" => ToolResult::Error(format!(
             "'{name}' is an external tool — must be dispatched via execute_external_tool"

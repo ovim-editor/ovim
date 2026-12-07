@@ -203,6 +203,9 @@ pub struct DapCapabilities {
     /// Standard DAP capability: adapter supports `dataBreakpointInfo` & `setDataBreakpoints`.
     #[serde(default)]
     pub supports_data_breakpoints: bool,
+    /// Standard DAP capability: adapter supports `stepBack` & `reverseContinue` (time-travel debugging).
+    #[serde(default)]
+    pub supports_step_back: bool,
     /// Checkboxes the client may show for "break on exceptions".
     #[serde(default)]
     pub exception_breakpoint_filters: Vec<DapExceptionFilter>,

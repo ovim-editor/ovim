@@ -1113,6 +1113,7 @@ pub(crate) fn create_snapshot_with_dimensions(
                 DecorationSource::CodeLens => "code_lens",
                 DecorationSource::Fold => "fold",
                 DecorationSource::DebugValue => "debug_value",
+                DecorationSource::TestResult => "test_result",
             }
             .to_string();
             let placement = match dec.placement {

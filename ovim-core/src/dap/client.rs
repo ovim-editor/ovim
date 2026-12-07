@@ -288,6 +288,54 @@ impl DebugAdapterClient {
         Ok(())
     }
 
+    /// Standard DAP `stepBack`: rewind one execution snapshot in a time-travel adapter.
+    pub async fn step_back(&self, thread_id: u64) -> Result<()> {
+        let args = serde_json::json!({ "threadId": thread_id });
+        self.request("stepBack", Some(args)).await?;
+        Ok(())
+    }
+
+    /// Standard DAP `reverseContinue`: rewind to the previous recorded breakpoint or mutation.
+    pub async fn reverse_continue(&self, thread_id: u64) -> Result<()> {
+        let args = serde_json::json!({ "threadId": thread_id });
+        self.request("reverseContinue", Some(args)).await?;
+        Ok(())
+    }
+
+    /// Additive DAP `executionTrace` (`list`, `goto`, `clear`, `summary`).
+    pub async fn execution_trace(
+        &self,
+        action: &str,
+        index: Option<usize>,
+        limit: Option<usize>,
+    ) -> Result<Value> {
+        let mut args = serde_json::json!({ "action": action });
+        if let Some(idx) = index {
+            args["index"] = serde_json::json!(idx);
+        }
+        if let Some(lim) = limit {
+            args["limit"] = serde_json::json!(lim);
+        }
+        self.request("executionTrace", Some(args)).await
+    }
+
+    /// Additive DAP `runtimeInfo`: live runtime telemetry (loaded classes, contention, deadlocks).
+    pub async fn runtime_info(
+        &self,
+        prefix: Option<String>,
+        limit: Option<usize>,
+        include_threads: bool,
+    ) -> Result<Value> {
+        let mut args = serde_json::json!({ "includeThreads": include_threads });
+        if let Some(pfx) = prefix {
+            args["prefix"] = serde_json::json!(pfx);
+        }
+        if let Some(lim) = limit {
+            args["limit"] = serde_json::json!(lim);
+        }
+        self.request("runtimeInfo", Some(args)).await
+    }
+
     /// Standard DAP `pause`: suspend a running debuggee thread.
     pub async fn pause(&self, thread_id: u64) -> Result<()> {
         let args = serde_json::json!({ "threadId": thread_id });

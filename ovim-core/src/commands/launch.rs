@@ -51,3 +51,38 @@ pub(super) fn test_output(editor: &mut Editor, _ex: &Ex) -> CommandResult {
     editor.open_test_output_buffer();
     ok("Make/test output")
 }
+
+/// `:TestWatch [on|off|toggle]`: enable or disable sub-100ms continuous TDD
+/// impacted-test execution on buffer save (capability-gated on LSP
+/// `hyperion.runImpactedTests`).
+pub(super) fn test_watch(editor: &mut Editor, ex: &Ex) -> CommandResult {
+    match ex.args.trim().to_ascii_lowercase().as_str() {
+        "" | "toggle" => editor.options.test_watch = !editor.options.test_watch,
+        "on" | "1" | "true" | "enable" => editor.options.test_watch = true,
+        "off" | "0" | "false" | "disable" => editor.options.test_watch = false,
+        other => {
+            return err(format!("Usage: :TestWatch [on|off|toggle] (got '{other}')"));
+        }
+    }
+    if editor.options.test_watch {
+        ok("Test watch ON (impacted tests will run automatically on save)")
+    } else {
+        ok("Test watch OFF")
+    }
+}
+
+/// `:VerifyChange`: run proof-carrying verification (diagnostics + security +
+/// impacted tests via `hyperion.verifyChange`, or local diagnostics + test
+/// summary for general-purpose LSPs).
+pub(super) fn verify_change(editor: &mut Editor, _ex: &Ex) -> CommandResult {
+    editor.verify_current_change();
+    ok_silent()
+}
+
+/// `:ChangeSignature [inspect | rename=... return=... remove=... reorder=... add=...]`:
+/// interactive Change Method Signature over standard LSP `workspace/executeCommand`
+/// (`hyperion.changeSignature`) + `workspace/applyEdit`.
+pub(super) fn change_signature(editor: &mut Editor, ex: &Ex) -> CommandResult {
+    editor.change_signature_command(ex.args);
+    ok_silent()
+}

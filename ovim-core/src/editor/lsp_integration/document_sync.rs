@@ -341,6 +341,9 @@ impl Editor {
         }
         if let Some(path) = self.buffer().file_path().map(std::path::PathBuf::from) {
             self.maybe_auto_hcr_for_path(&path);
+            if self.options.test_watch {
+                self.run_impacted_tests(true);
+            }
         }
     }
 }

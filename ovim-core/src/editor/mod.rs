@@ -347,6 +347,10 @@ pub struct EditorOptions {
     /// debugger (default: true). `:set nodebug_inline_values` or
     /// `vim.opt.debug_inline_values = false` turns it off.
     pub debug_inline_values: bool,
+    /// Automatically run impacted tests on save when the active LSP advertises
+    /// an impacted test command (`hyperion.runImpactedTests`), painting inline
+    /// pass/fail/timing badges (default: false). Toggle via `:TestWatch` or `:set test_watch`.
+    pub test_watch: bool,
 }
 
 impl Default for EditorOptions {
@@ -390,6 +394,7 @@ impl Default for EditorOptions {
             foldcolumn_auto: true,
             debug_auto_reload: true,
             debug_inline_values: true,
+            test_watch: false,
         }
     }
 }

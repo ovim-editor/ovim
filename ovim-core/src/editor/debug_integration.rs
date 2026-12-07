@@ -216,6 +216,69 @@ impl Editor {
         true
     }
 
+    /// Open a fuzzy picker (`Picker::new_debug_step_in_targets`) listing the
+    /// current line's DAP `stepInTargets` so the user can pick a call target
+    /// with Enter (`:DebugStepInPicker` / `<Space>dI`).
+    pub fn open_debug_step_in_picker(&mut self) -> Result<String, String> {
+        if !self.dap_manager.is_active() {
+            return Err("No active debug session".to_string());
+        }
+        if !self.is_debug_stopped() {
+            return Err("Not stopped at a breakpoint".to_string());
+        }
+        if self.dap_manager.supports_step_in_targets() != Some(true) {
+            return Err(
+                "Active debug adapter does not support Smart Step Into (stepInTargets)".to_string(),
+            );
+        }
+        let targets = self.debug_state().step_in_targets.clone();
+        if targets.is_empty() {
+            return Err("No step-in targets on the current line".to_string());
+        }
+        let items: Vec<(String, u64)> = targets
+            .into_iter()
+            .map(|t| (format!("[{}] {}", t.id, t.label), t.id))
+            .collect();
+        let count = items.len();
+        let (base_dir, _) = self.picker_dirs();
+        let picker = crate::editor::picker::Picker::new_debug_step_in_targets(base_dir, items);
+        self.set_picker(picker);
+        Ok(format!("Pick a step-in target ({count} available)"))
+    }
+
+    /// Install a field write watchpoint on the symbol/expression under the
+    /// cursor in one keypress (`:DebugWatchpointCursor` / `<Space>dW`).
+    pub fn add_watchpoint_at_cursor(&mut self) -> Result<String, String> {
+        if !self.dap_manager.is_active() {
+            return Err("No active debug session".to_string());
+        }
+        if self.dap_manager.supports_data_breakpoints() != Some(true) {
+            return Err(
+                "Active debug adapter does not support field watchpoints (dataBreakpoints)"
+                    .to_string(),
+            );
+        }
+        let Some(expr) = self.debug_expression_at_cursor() else {
+            self.set_mode(crate::mode::Mode::Command);
+            self.set_command_line("DebugWatchpoint ");
+            return Ok("Enter field name for watchpoint".to_string());
+        };
+        let variables_reference = self
+            .debug_state()
+            .variables
+            .iter()
+            .find_map(|(&var_ref, vars)| vars.iter().any(|v| v.name == expr).then_some(var_ref));
+        self.dap_manager.queue(PendingDebugAction::AddWatchpoint {
+            target: expr.clone(),
+            access_type: "write".to_string(),
+            variables_reference,
+            condition: None,
+            hit_condition: None,
+        });
+        self.run_pending_debug_actions();
+        Ok(format!("Adding write watchpoint on {expr}..."))
+    }
+
     /// Toggle debug panels visibility. An explicit toggle pins the panel: it
     /// then stays across sessions (breakpoints, watches) until toggled again.
     pub fn toggle_debug_panels(&mut self) {

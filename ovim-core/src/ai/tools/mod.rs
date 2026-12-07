@@ -292,6 +292,8 @@ pub(crate) enum EditorBridgeTool {
     DebugSetVariable,
     DebugReload,
     DebugWatchpoint,
+    DebugTrace,
+    VerifyChange,
 }
 
 impl ToolRegistry {
@@ -442,7 +444,7 @@ mod tests {
     #[test]
     fn replacing_a_definition_does_not_inherit_bridge_authority() {
         let mut registry = ToolRegistry::new();
-        assert_eq!(registry.editor_bridge_tools().count(), 13);
+        assert_eq!(registry.editor_bridge_tools().count(), 16);
         registry.register(make_tool(
             "open_file",
             FileScope::File,

@@ -32,6 +32,8 @@ pub enum PickerAction {
     ApplyCompletion { index: usize },
     /// Select a debug run configuration by index
     SelectDebugConfig { index: usize },
+    /// Step into a chosen DAP `stepInTargets` target ID
+    DebugStepInTarget { target_id: u64 },
     /// Answer a server `window/showMessageRequest` with action `index`
     MessageRequestAction { index: usize },
     /// Open a git view for a status / history entry

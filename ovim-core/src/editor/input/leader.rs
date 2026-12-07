@@ -174,6 +174,20 @@ fn handle_leader_sequence(editor: &mut Editor, keys: &[char], next_key: char) ->
             }
             editor.reset_input_state();
         }
+        (&['d'], 'I') => {
+            // <Space>dI - Smart Step Into fuzzy picker
+            if let Err(msg) = editor.open_debug_step_in_picker() {
+                editor.set_status_message(msg);
+            }
+            editor.reset_input_state();
+        }
+        (&['d'], 'W') => {
+            // <Space>dW - One-key field watchpoint at cursor
+            match editor.add_watchpoint_at_cursor() {
+                Ok(msg) | Err(msg) => editor.set_status_message(msg),
+            }
+            editor.reset_input_state();
+        }
         (&['d'], 'o') => {
             // <Space>do - Step out
             if editor.is_debug_active() {
@@ -295,6 +309,11 @@ fn handle_leader_sequence(editor: &mut Editor, keys: &[char], next_key: char) ->
         (&['t'], 'f') => {
             // <Space>tf - Test file (run tests for current file)
             editor.run_test_file();
+            editor.reset_input_state();
+        }
+        (&['t'], 'i') => {
+            // <Space>ti - Run impacted tests (sub-100ms continuous TDD)
+            editor.run_impacted_tests(false);
             editor.reset_input_state();
         }
         (&['t'], 'n') => {

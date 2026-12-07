@@ -12,6 +12,8 @@ pub enum FuzzyListKind {
     /// Live `workspace/symbol` results; the server does the filtering.
     WorkspaceSymbols,
     DebugConfig,
+    /// Smart Step Into targets (`stepInTargets`) keyed by target IDs.
+    DebugStepInTarget(Vec<u64>),
     /// Actions offered by a server's `window/showMessageRequest`.
     MessageAction,
 }

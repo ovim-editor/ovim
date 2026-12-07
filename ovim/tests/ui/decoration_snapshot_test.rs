@@ -93,6 +93,7 @@ fn project_snapshot_decorations(test: &EditorTest) -> serde_json::Value {
                 DecorationSource::CodeLens => "code_lens",
                 DecorationSource::Fold => "fold",
                 DecorationSource::DebugValue => "debug_value",
+                DecorationSource::TestResult => "test_result",
             }
             .to_string();
             let placement = match dec.placement {

@@ -514,6 +514,12 @@ impl Editor {
             PickerAction::SelectDebugConfig { index } => {
                 self.select_debug_config(index);
             }
+            PickerAction::DebugStepInTarget { target_id } => {
+                self.dap_manager_mut()
+                    .queue(crate::dap::PendingDebugAction::StepInTarget { target_id });
+                self.run_pending_debug_actions();
+                self.set_status_message(format!("Stepping into target #{target_id}..."));
+            }
             PickerAction::MessageRequestAction { index } => {
                 self.answer_active_message_request(Some(index));
             }

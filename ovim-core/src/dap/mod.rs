@@ -92,6 +92,10 @@ pub enum PendingDebugAction {
     StepIn,
     /// Step out.
     StepOut,
+    /// Rewind one recorded stop snapshot (standard DAP `stepBack`).
+    StepBack,
+    /// Rewind to the previous breakpoint or mutation (standard DAP `reverseContinue`).
+    ReverseContinue,
     /// Pause a running debuggee thread (standard DAP `pause`).
     Pause,
     /// Unwind and re-enter a stack frame (standard DAP `restartFrame`).
@@ -328,6 +332,8 @@ impl DapManager {
             A::StepOver => self.resume(ResumeKind::StepOver),
             A::StepIn => self.resume(ResumeKind::StepIn),
             A::StepOut => self.resume(ResumeKind::StepOut),
+            A::StepBack => self.resume(ResumeKind::StepBack),
+            A::ReverseContinue => self.resume(ResumeKind::ReverseContinue),
             A::Pause => {
                 let thread_id = self
                     .state
@@ -870,6 +876,50 @@ impl DapManager {
         self.capabilities
             .as_ref()
             .map(|c| c.supports_data_breakpoints)
+    }
+
+    pub fn supports_step_back(&self) -> Option<bool> {
+        self.capabilities.as_ref().map(|c| c.supports_step_back)
+    }
+
+    /// Synchronously query or scrub the adapter's flight-recorder `executionTrace`.
+    pub fn execution_trace_sync(
+        &self,
+        action: String,
+        index: Option<usize>,
+        limit: Option<usize>,
+        timeout: std::time::Duration,
+    ) -> Result<serde_json::Value, String> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        self.send(DapCommand::ExecutionTraceSync {
+            action,
+            index,
+            limit,
+            reply: tx,
+        })
+        .map_err(str::to_string)?;
+        rx.recv_timeout(timeout)
+            .map_err(|_| "executionTrace request timed out".to_string())?
+    }
+
+    /// Synchronously query live runtime telemetry via additive DAP `runtimeInfo`.
+    pub fn runtime_info_sync(
+        &self,
+        prefix: Option<String>,
+        limit: Option<usize>,
+        include_threads: bool,
+        timeout: std::time::Duration,
+    ) -> Result<serde_json::Value, String> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        self.send(DapCommand::RuntimeInfoSync {
+            prefix,
+            limit,
+            include_threads,
+            reply: tx,
+        })
+        .map_err(str::to_string)?;
+        rx.recv_timeout(timeout)
+            .map_err(|_| "runtimeInfo request timed out".to_string())?
     }
 
     /// Synchronously evaluate an expression against the active debug session.

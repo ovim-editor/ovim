@@ -50,6 +50,8 @@ pub enum ResumeKind {
     StepIn,
     StepInTarget(u64),
     StepOut,
+    StepBack,
+    ReverseContinue,
 }
 
 impl ResumeKind {
@@ -60,6 +62,8 @@ impl ResumeKind {
             Self::StepOver => "Debug step failed",
             Self::StepIn | Self::StepInTarget(_) => "Debug step in failed",
             Self::StepOut => "Debug step out failed",
+            Self::StepBack => "Debug step back failed",
+            Self::ReverseContinue => "Debug reverse continue failed",
         }
     }
 }
@@ -170,6 +174,20 @@ pub enum DapCommand {
     RestartFrameSync {
         frame_id: u64,
         reply: std::sync::mpsc::SyncSender<Result<(), String>>,
+    },
+    /// Synchronous `executionTrace` query/scrub (`list` | `goto` | `clear` | `summary`).
+    ExecutionTraceSync {
+        action: String,
+        index: Option<usize>,
+        limit: Option<usize>,
+        reply: std::sync::mpsc::SyncSender<Result<serde_json::Value, String>>,
+    },
+    /// Synchronous `runtimeInfo` query (loaded classes, thread contention, deadlocks).
+    RuntimeInfoSync {
+        prefix: Option<String>,
+        limit: Option<usize>,
+        include_threads: bool,
+        reply: std::sync::mpsc::SyncSender<Result<serde_json::Value, String>>,
     },
     /// Run to cursor: set temporary breakpoint at `path:line` alongside existing
     /// breakpoints for that file, then continue.
@@ -590,6 +608,8 @@ async fn run_command(client: &DebugAdapterClient, command: DapCommand, out: &Rep
                     client.step_in_target(thread_id, Some(target_id)).await
                 }
                 ResumeKind::StepOut => client.step_out(thread_id).await,
+                ResumeKind::StepBack => client.step_back(thread_id).await,
+                ResumeKind::ReverseContinue => client.reverse_continue(thread_id).await,
             };
             let error = result.err().map(|e| e.to_string());
             out.result(DapResult::Resumed { kind, epoch, error }).await;
@@ -709,6 +729,30 @@ async fn run_command(client: &DebugAdapterClient, command: DapCommand, out: &Rep
         DapCommand::RestartFrameSync { frame_id, reply } => {
             let result = client
                 .restart_frame(frame_id)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = reply.send(result);
+        }
+        DapCommand::ExecutionTraceSync {
+            action,
+            index,
+            limit,
+            reply,
+        } => {
+            let result = client
+                .execution_trace(&action, index, limit)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = reply.send(result);
+        }
+        DapCommand::RuntimeInfoSync {
+            prefix,
+            limit,
+            include_threads,
+            reply,
+        } => {
+            let result = client
+                .runtime_info(prefix, limit, include_threads)
                 .await
                 .map_err(|e| e.to_string());
             let _ = reply.send(result);

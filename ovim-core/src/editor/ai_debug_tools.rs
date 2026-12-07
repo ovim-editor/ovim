@@ -39,6 +39,8 @@ impl Editor {
             "debug_set_variable" => self.handle_debug_set_variable_tool(args),
             "debug_reload" => self.handle_debug_reload_tool(args),
             "debug_watchpoint" => self.handle_debug_watchpoint_tool(args),
+            "debug_trace" => self.handle_debug_trace_tool(args),
+            "verify_change" => self.handle_verify_change_tool(args),
             _ => ToolResult::Error(format!("unknown debug tool: {name}")),
         }
     }
@@ -105,10 +107,11 @@ impl Editor {
             };
             let _ = writeln!(
                 out,
-                "Capabilities: setVariable={}, redefineClasses={}, restartFrame={}, stepInTargets={}, dataBreakpoints={}, logPoints={}, hitConditions={}",
+                "Capabilities: setVariable={}, redefineClasses={}, restartFrame={}, stepBack={}, stepInTargets={}, dataBreakpoints={}, logPoints={}, hitConditions={}",
                 cap_label(mgr.supports_set_variable()),
                 cap_label(mgr.supports_redefine_classes()),
                 cap_label(mgr.supports_restart_frame()),
+                cap_label(mgr.supports_step_back()),
                 cap_label(mgr.supports_step_in_targets()),
                 cap_label(mgr.supports_data_breakpoints()),
                 cap_label(mgr.supports_log_points()),
@@ -590,6 +593,24 @@ impl Editor {
                 }
                 self.dap_manager.queue(PendingDebugAction::StepOut);
             }
+            "step_back" => {
+                if self.dap_manager.supports_step_back() == Some(false) {
+                    return ToolResult::Error(
+                        "Active debug adapter does not support stepBack (supportsStepBack=false)."
+                            .to_string(),
+                    );
+                }
+                self.dap_manager.queue(PendingDebugAction::StepBack);
+            }
+            "reverse_continue" => {
+                if self.dap_manager.supports_step_back() == Some(false) {
+                    return ToolResult::Error(
+                        "Active debug adapter does not support reverseContinue (supportsStepBack=false)."
+                            .to_string(),
+                    );
+                }
+                self.dap_manager.queue(PendingDebugAction::ReverseContinue);
+            }
             other => {
                 return ToolResult::Error(format!("unknown debug_step action '{other}'"));
             }
@@ -1064,6 +1085,216 @@ impl Editor {
             other => ToolResult::Error(format!("unknown debug_watchpoint action '{other}'")),
         }
     }
+
+    fn handle_debug_trace_tool(&mut self, args: &serde_json::Value) -> ToolResult {
+        if !self.dap_manager.is_active() {
+            return ToolResult::Error("No active debug session.".to_string());
+        }
+        let action = args
+            .get("action")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("list");
+        let limit = args
+            .get("limit")
+            .and_then(|v| v.as_u64())
+            .map(|n| (n as usize).clamp(1, 200));
+
+        if action == "runtime_info" {
+            let prefix = args
+                .get("prefix")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            return match self
+                .dap_manager
+                .runtime_info_sync(prefix, limit, true, SYNC_EVAL_TIMEOUT)
+            {
+                Ok(val) => {
+                    let mut out = String::from("Runtime Info:\n");
+                    let loaded = val
+                        .get("totalLoadedClasses")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    let _ = writeln!(out, "  Loaded classes: {loaded}");
+                    if let Some(classes) = val.get("classes").and_then(|v| v.as_array()) {
+                        for cls in classes.iter().take(limit.unwrap_or(25)) {
+                            let name = cls.get("name").and_then(|v| v.as_str()).unwrap_or("?");
+                            let _ = writeln!(out, "    - {name}");
+                        }
+                    }
+                    if let Some(threads) = val.get("threads").and_then(|v| v.as_array()) {
+                        let _ = writeln!(out, "  Threads ({}):", threads.len());
+                        for t in threads.iter().take(30) {
+                            let name = t.get("name").and_then(|v| v.as_str()).unwrap_or("?");
+                            let status = t.get("status").and_then(|v| v.as_str()).unwrap_or("?");
+                            let _ = writeln!(out, "    - {name} [{status}]");
+                        }
+                    }
+                    if let Some(deadlocks) = val.get("deadlocks").and_then(|v| v.as_array()) {
+                        if !deadlocks.is_empty() {
+                            let _ = writeln!(out, "  Deadlocks ({}):", deadlocks.len());
+                            for d in deadlocks {
+                                let desc = d
+                                    .get("description")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("deadlock detected");
+                                let _ = writeln!(out, "    ! {desc}");
+                            }
+                        }
+                    }
+                    ToolResult::Success(out)
+                }
+                Err(e) => ToolResult::Error(format!("runtimeInfo failed: {e}")),
+            };
+        }
+
+        let index = args
+            .get("index")
+            .and_then(|v| v.as_u64())
+            .map(|n| n as usize);
+        match self.dap_manager.execution_trace_sync(
+            action.to_string(),
+            index,
+            limit,
+            SYNC_EVAL_TIMEOUT,
+        ) {
+            Ok(val) => {
+                let mut out = String::new();
+                let total = val
+                    .get("total")
+                    .or_else(|| val.get("count"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                let cursor = val.get("cursor").and_then(|v| v.as_u64());
+                let time_travel = val
+                    .get("isTimeTraveling")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let _ = writeln!(
+                    out,
+                    "Execution Trace (action={action}, total={total}, cursor={}, timeTraveling={time_travel}):",
+                    cursor
+                        .map(|c| c.to_string())
+                        .unwrap_or_else(|| "live".to_string())
+                );
+                if let Some(entries) = val.get("entries").and_then(|v| v.as_array()) {
+                    for entry in entries.iter().take(limit.unwrap_or(25)) {
+                        let idx = entry.get("index").and_then(|v| v.as_u64()).unwrap_or(0);
+                        let reason = entry
+                            .get("reason")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("stop");
+                        let loc = entry
+                            .get("location")
+                            .or_else(|| entry.get("method"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let _ = writeln!(out, "  #{idx} [{reason}] {loc}");
+                    }
+                } else if let Some(entry) = val.get("entry") {
+                    let _ = writeln!(
+                        out,
+                        "{}",
+                        serde_json::to_string_pretty(entry).unwrap_or_else(|_| entry.to_string())
+                    );
+                }
+                ToolResult::Success(out)
+            }
+            Err(e) => ToolResult::Error(format!("executionTrace failed: {e}")),
+        }
+    }
+
+    fn handle_verify_change_tool(&mut self, args: &serde_json::Value) -> ToolResult {
+        let run_impacted = args
+            .get("run_impacted")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let include_runtime = args
+            .get("include_runtime")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+
+        if run_impacted {
+            self.run_impacted_tests(false);
+        }
+
+        let mut out = String::new();
+        let summary = self.format_local_verify_summary();
+        let _ = writeln!(out, "{summary}");
+
+        let diags = &self.lsp.state.current_file_diagnostics;
+        if !diags.is_empty() {
+            let _ = writeln!(out, "\nCurrent buffer diagnostics ({}):", diags.len());
+            for d in diags.iter().take(20) {
+                let sev = match d.severity {
+                    Some(lsp_types::DiagnosticSeverity::ERROR) => "ERROR",
+                    Some(lsp_types::DiagnosticSeverity::WARNING) => "WARN",
+                    Some(lsp_types::DiagnosticSeverity::INFORMATION) => "INFO",
+                    Some(lsp_types::DiagnosticSeverity::HINT) => "HINT",
+                    _ => "DIAG",
+                };
+                let line = d.range.start.line + 1;
+                let msg = d.message.replace('\n', " ");
+                let _ = writeln!(out, "  [{sev}] L{line}: {msg}");
+            }
+        }
+
+        if let Some(run) = self.test_panel().latest() {
+            let _ = writeln!(
+                out,
+                "\nLatest test run: {:?}{}",
+                run.status,
+                run.summary
+                    .as_deref()
+                    .map(|s| format!(" ({s})"))
+                    .unwrap_or_default()
+            );
+            for failure in run.failures.iter().take(15) {
+                let name = failure.test_name.as_deref().unwrap_or("test");
+                let _ = writeln!(out, "  ✗ {name}: {}", failure.message);
+            }
+        }
+
+        if include_runtime && self.dap_manager.is_active() {
+            match self
+                .dap_manager
+                .runtime_info_sync(None, Some(10), true, Duration::from_secs(2))
+            {
+                Ok(val) => {
+                    let loaded = val
+                        .get("totalLoadedClasses")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    let thread_count = val
+                        .get("threads")
+                        .and_then(|v| v.as_array())
+                        .map(|a| a.len())
+                        .unwrap_or(0);
+                    let deadlocks = val
+                        .get("deadlocks")
+                        .and_then(|v| v.as_array())
+                        .map(|a| a.len())
+                        .unwrap_or(0);
+                    let _ = writeln!(
+                        out,
+                        "\nLive Runtime: {loaded} loaded classes, {thread_count} threads, {deadlocks} deadlock(s)"
+                    );
+                }
+                Err(_) => {
+                    let _ = writeln!(
+                        out,
+                        "\nLive Debug Session: active (deadlocks={})",
+                        self.debug_state().deadlocks.len()
+                    );
+                }
+            }
+        }
+
+        ToolResult::Success(out)
+    }
 }
 
 #[cfg(test)]
@@ -1090,6 +1321,8 @@ mod tests {
             "debug_set_variable",
             "debug_reload",
             "debug_watchpoint",
+            "debug_trace",
+            "verify_change",
         ] {
             assert!(
                 registry.get(name).is_some(),
@@ -1457,5 +1690,140 @@ public class ArrayList {}
             other => panic!("expected Success, got {other:?}"),
         }
         assert!(editor.dap_manager.state.data_watchpoints.is_empty());
+    }
+
+    #[test]
+    fn test_watch_option_defaults_false_and_toggles_via_command_and_set() {
+        let mut editor = Editor::with_content("class CalcTest {}\n");
+        assert!(!editor.options.test_watch);
+
+        let _ = execute_command(&mut editor, "TestWatch");
+        assert!(editor.options.test_watch);
+
+        let _ = execute_command(&mut editor, "TestWatch off");
+        assert!(!editor.options.test_watch);
+
+        let _ = execute_command(&mut editor, "set test_watch");
+        assert!(editor.options.test_watch);
+
+        let _ = execute_command(&mut editor, "set notest_watch");
+        assert!(!editor.options.test_watch);
+    }
+
+    #[test]
+    fn inline_test_decorations_paint_passed_and_failed_badges() {
+        use crate::editor::decoration::DecorationSource;
+
+        let mut editor = Editor::with_content(
+            "class CalcTest {\n    @Test\n    void adds() {}\n    @Test\n    void fails() {}\n}\n",
+        );
+        let envelope = serde_json::json!({
+            "schema": "hyperion.testResult/v1",
+            "tests": [
+                {
+                    "name": "adds",
+                    "line": 2,
+                    "status": "passed",
+                    "durationMs": 4
+                },
+                {
+                    "name": "fails",
+                    "line": 4,
+                    "status": "failed",
+                    "durationMs": 7,
+                    "failureMessage": "expected 4 but got 5"
+                }
+            ]
+        });
+
+        editor.apply_inline_test_decorations_from_envelope(&envelope);
+        let line2 = editor.decorations.eol_for_line(2);
+        let line4 = editor.decorations.eol_for_line(4);
+        assert!(
+            line2
+                .iter()
+                .any(|d| d.source == DecorationSource::TestResult && d.text.contains("✓ 4ms")),
+            "expected green pass badge on line 2, got {line2:?}"
+        );
+        assert!(
+            line4
+                .iter()
+                .any(|d| d.source == DecorationSource::TestResult
+                    && d.text.contains("✗ expected 4 but got 5")),
+            "expected red fail badge on line 4, got {line4:?}"
+        );
+    }
+
+    #[test]
+    fn change_signature_arg_parser_handles_inspect_and_edits() {
+        use crate::editor::launch_flow::console_nav::parse_change_signature_args;
+
+        let inspect = parse_change_signature_args("").unwrap();
+        assert_eq!(inspect["action"], "inspect");
+
+        let edited = parse_change_signature_args(
+            "rename=compute return=long reorder=1,0 remove=2 add=String:tag=\"ok\"",
+        )
+        .unwrap();
+        assert_eq!(edited["newName"], "compute");
+        assert_eq!(edited["newReturnType"], "long");
+        assert_eq!(edited["reorderParameters"], serde_json::json!([1, 0]));
+        assert_eq!(edited["removeParameters"], serde_json::json!([2]));
+        assert_eq!(edited["apply"], serde_json::json!(true));
+        let added = edited["addParameters"].as_array().unwrap();
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0]["type"], "String");
+        assert_eq!(added[0]["name"], "tag");
+        assert_eq!(added[0]["defaultValue"], "\"ok\"");
+    }
+
+    #[test]
+    fn verify_change_and_time_travel_commands_work_without_active_session() {
+        let mut editor = Editor::with_content("fn main() {}\n");
+
+        match editor.execute_debug_tool("verify_change", &serde_json::json!({})) {
+            ToolResult::Success(msg) => {
+                assert!(msg.contains("Verified"), "unexpected verify_change: {msg}");
+            }
+            ToolResult::Error(e) => panic!("expected verify_change success, got: {e}"),
+        }
+
+        match editor.execute_debug_tool("debug_trace", &serde_json::json!({"action": "list"})) {
+            ToolResult::Error(e) => assert!(e.contains("No active debug session")),
+            ToolResult::Success(s) => panic!("expected error without session, got: {s}"),
+        }
+
+        for cmd in [
+            "VerifyChange",
+            "DebugStepBack",
+            "DebugReverseContinue",
+            "DebugTrace",
+            "DebugRuntimeInfo",
+            "DebugStepInPicker",
+            "DebugWatchpointCursor",
+        ] {
+            let res = execute_command(&mut editor, cmd);
+            if let crate::command_result::CommandResult::Error(err) = &res {
+                assert!(
+                    !err.error.contains("Unknown command"),
+                    "command :{cmd} was not registered: {err:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dap_capabilities_deserializes_supports_step_back() {
+        use crate::dap::types::DapCapabilities;
+
+        let caps: DapCapabilities = serde_json::from_value(serde_json::json!({
+            "supportsStepBack": true,
+            "supportsRestartFrame": true,
+            "supportsDataBreakpoints": true
+        }))
+        .unwrap();
+        assert!(caps.supports_step_back);
+        assert!(caps.supports_restart_frame);
+        assert!(caps.supports_data_breakpoints);
     }
 }

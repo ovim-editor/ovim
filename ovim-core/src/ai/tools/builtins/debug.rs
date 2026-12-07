@@ -164,6 +164,8 @@ pub(super) fn debug_step_def() -> ToolDefinition {
                     "step_over",
                     "step_in",
                     "step_out",
+                    "step_back",
+                    "reverse_continue",
                     "run_to_cursor",
                     "restart_frame",
                     "select_frame",
@@ -345,6 +347,80 @@ pub(super) fn debug_watchpoint_def() -> ToolDefinition {
                 param_type: ParamType::String,
                 required: false,
                 description: "Optional hit-count condition for the watchpoint.".to_string(),
+            },
+        ],
+    }
+}
+
+pub(super) fn debug_trace_def() -> ToolDefinition {
+    ToolDefinition {
+        name: "debug_trace".to_string(),
+        description: "Inspect or scrub the active debugger's flight-recorder execution trace (`executionTrace`) or query live JVM/runtime telemetry (`runtimeInfo`: loaded classes, threads, lock contention, deadlocks)."
+            .to_string(),
+        required_scope: RequiredScope {
+            file_scope: FileScope::Project,
+            shell: true,
+            network: false,
+        },
+        side_effect: SideEffect::External,
+        custom_input_schema: None,
+        parameters: vec![
+            ToolParam {
+                name: "action".to_string(),
+                param_type: string_enum(&["list", "inspect", "jump", "clear", "runtime_info"]),
+                required: false,
+                description: "Trace or runtime query action (default 'list').".to_string(),
+            },
+            ToolParam {
+                name: "index".to_string(),
+                param_type: ParamType::Integer,
+                required: false,
+                description: "0-based recorded stop index (for action='inspect' or 'jump')."
+                    .to_string(),
+            },
+            ToolParam {
+                name: "limit".to_string(),
+                param_type: ParamType::Integer,
+                required: false,
+                description: "Maximum entries or classes to return (default 25).".to_string(),
+            },
+            ToolParam {
+                name: "prefix".to_string(),
+                param_type: ParamType::String,
+                required: false,
+                description: "Optional class-name prefix filter for action='runtime_info'."
+                    .to_string(),
+            },
+        ],
+    }
+}
+
+pub(super) fn verify_change_def() -> ToolDefinition {
+    ToolDefinition {
+        name: "verify_change".to_string(),
+        description: "Run a proof-carrying verification pass over the current buffer and workspace: reports LSP diagnostics, latest test run status, and live debugger runtime/deadlock telemetry when a debug session is active."
+            .to_string(),
+        required_scope: RequiredScope {
+            file_scope: FileScope::Project,
+            shell: false,
+            network: false,
+        },
+        side_effect: SideEffect::Read,
+        custom_input_schema: None,
+        parameters: vec![
+            ToolParam {
+                name: "run_impacted".to_string(),
+                param_type: ParamType::Boolean,
+                required: false,
+                description: "When true, also queue impacted tests via the active LSP if supported."
+                    .to_string(),
+            },
+            ToolParam {
+                name: "include_runtime".to_string(),
+                param_type: ParamType::Boolean,
+                required: false,
+                description: "When true (default), include live debugger runtime telemetry if a DAP session is active."
+                    .to_string(),
             },
         ],
     }

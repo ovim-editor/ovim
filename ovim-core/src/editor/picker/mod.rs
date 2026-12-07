@@ -445,6 +445,10 @@ impl Picker {
             PickerBackend::FuzzyList(FuzzyListKind::DebugConfig) => {
                 Some(PickerAction::SelectDebugConfig { index: result.line })
             }
+            PickerBackend::FuzzyList(FuzzyListKind::DebugStepInTarget(ids)) => ids
+                .get(result.line)
+                .copied()
+                .map(|target_id| PickerAction::DebugStepInTarget { target_id }),
             PickerBackend::FuzzyList(FuzzyListKind::MessageAction) => {
                 Some(PickerAction::MessageRequestAction { index: result.line })
             }
@@ -485,6 +489,7 @@ impl Picker {
                 FuzzyListKind::Custom
                 | FuzzyListKind::Git(_)
                 | FuzzyListKind::DebugConfig
+                | FuzzyListKind::DebugStepInTarget(_)
                 | FuzzyListKind::MessageAction => &PickerMode::Custom,
                 FuzzyListKind::Completion => &PickerMode::Completion,
                 FuzzyListKind::LspLocations | FuzzyListKind::WorkspaceSymbols => {

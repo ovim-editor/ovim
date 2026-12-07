@@ -696,6 +696,7 @@ pub struct GuiDebugPanel {
     pub reason: Option<String>,
     pub execution_line: Option<u64>,
     pub supports_restart_frame: bool,
+    pub supports_step_back: bool,
     pub supports_redefine_classes: bool,
     pub supports_data_breakpoints: bool,
     pub supports_step_in_targets: bool,

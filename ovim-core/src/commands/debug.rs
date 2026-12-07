@@ -6,7 +6,7 @@ use crate::command_result::{err, ok, ok_silent, CommandResult};
 use crate::dap::PendingDebugAction;
 use crate::editor::{BreakpointExtra, Editor};
 
-const DEBUG_USAGE: &str = "Usage: :debug [start [cmd]|run|last|config|stop|continue|pause|next|stepin|stepintarget|stepout|until|drop|breakpoint|watchpoint|panels|console|reload]";
+const DEBUG_USAGE: &str = "Usage: :debug [start [cmd]|run|last|config|stop|continue|pause|next|stepin|stepintarget|stepinpicker|stepout|back|rcontinue|trace|runtime|until|drop|breakpoint|watchpoint|wpcursor|panels|console|reload]";
 
 fn step(editor: &mut Editor, action: PendingDebugAction, message: &'static str) -> CommandResult {
     editor.dap_manager_mut().queue(action);
@@ -43,10 +43,16 @@ pub(super) fn debug(editor: &mut Editor, ex: &Ex) -> CommandResult {
         "next" | "n" | "step" => step(editor, PendingDebugAction::StepOver, "Step over"),
         "stepin" | "si" => step(editor, PendingDebugAction::StepIn, "Step in"),
         "stepout" | "so" => step(editor, PendingDebugAction::StepOut, "Step out"),
+        "back" | "stepback" => step_back(editor, ex),
+        "rcontinue" | "reversecontinue" => reverse_continue(editor, ex),
+        "trace" => trace(editor, ex),
+        "runtime" | "runtimeinfo" => runtime_info(editor, ex),
         "pause" => pause(editor, ex),
         "until" | "runtocursor" => run_to_cursor(editor, ex),
         "stepintarget" | "smartstep" => step_in_target(editor, ex),
+        "stepinpicker" => step_in_picker(editor, ex),
         "watchpoint" | "wp" => watchpoint(editor, ex),
+        "wpcursor" => watchpoint_cursor(editor, ex),
         "drop" | "dropframe" | "restartframe" => restart_frame(editor, ex),
         "reload" | "hcr" => reload(editor, ex),
         "stop" if editor.launch_stop() => ok("Stopping"),
@@ -61,6 +67,16 @@ pub(super) fn debug(editor: &mut Editor, ex: &Ex) -> CommandResult {
             let rest = other.split_once(' ').map(|(_, r)| r).unwrap_or("");
             let sub = Ex { args: rest, ..*ex };
             watchpoint(editor, &sub)
+        }
+        other if other.starts_with("trace ") => {
+            let rest = other.split_once(' ').map(|(_, r)| r).unwrap_or("");
+            let sub = Ex { args: rest, ..*ex };
+            trace(editor, &sub)
+        }
+        other if other.starts_with("runtime ") || other.starts_with("runtimeinfo ") => {
+            let rest = other.split_once(' ').map(|(_, r)| r).unwrap_or("");
+            let sub = Ex { args: rest, ..*ex };
+            runtime_info(editor, &sub)
         }
         other => match other.strip_prefix("start ") {
             // :debug start <adapter> [args...] — the F5 flow, custom adapter.
@@ -483,6 +499,169 @@ pub(super) fn watchpoint(editor: &mut Editor, ex: &Ex) -> CommandResult {
             hit_condition: None,
         });
     ok(format!("Adding {access_type} watchpoint on {target}..."))
+}
+
+/// `:DebugStepBack`: rewind one execution snapshot via standard DAP `stepBack`
+/// (gated on `supportsStepBack`).
+pub(super) fn step_back(editor: &mut Editor, _ex: &Ex) -> CommandResult {
+    if !editor.dap_manager().is_active() {
+        return err("No active debug session");
+    }
+    if !editor.is_debug_stopped() {
+        return err("Not stopped at a breakpoint");
+    }
+    if editor.dap_manager().supports_step_back() != Some(true) {
+        return err("Active debug adapter does not support time-travel stepBack");
+    }
+    editor.dap_manager_mut().queue(PendingDebugAction::StepBack);
+    ok("Stepping back in execution trace...")
+}
+
+/// `:DebugReverseContinue`: rewind to the previous recorded breakpoint or
+/// variable change via standard DAP `reverseContinue` (gated on `supportsStepBack`).
+pub(super) fn reverse_continue(editor: &mut Editor, _ex: &Ex) -> CommandResult {
+    if !editor.dap_manager().is_active() {
+        return err("No active debug session");
+    }
+    if !editor.is_debug_stopped() {
+        return err("Not stopped at a breakpoint");
+    }
+    if editor.dap_manager().supports_step_back() != Some(true) {
+        return err("Active debug adapter does not support reverseContinue");
+    }
+    editor
+        .dap_manager_mut()
+        .queue(PendingDebugAction::ReverseContinue);
+    ok("Reverse-continuing in execution trace...")
+}
+
+/// `:DebugTrace [list|goto <index>|clear|summary]`: inspect or scrub the
+/// flight-recorder execution trace via additive DAP `executionTrace`.
+pub(super) fn trace(editor: &mut Editor, ex: &Ex) -> CommandResult {
+    if !editor.dap_manager().is_active() {
+        return err("No active debug session");
+    }
+    if editor.dap_manager().supports_step_back() != Some(true) {
+        return err(
+            "Active debug adapter does not support execution traces (supportsStepBack=false)",
+        );
+    }
+    let trimmed = ex.args.trim();
+    let mut parts = trimmed.split_whitespace();
+    let action = parts.next().unwrap_or("list");
+    let (req_action, index, limit) = match action {
+        "list" | "summary" | "clear" => {
+            let lim = parts.next().and_then(|s| s.parse::<usize>().ok());
+            (action.to_string(), None, lim)
+        }
+        "goto" => {
+            let Some(idx) = parts.next().and_then(|s| s.parse::<usize>().ok()) else {
+                return err("Usage: :DebugTrace goto <0-based snapshot index>");
+            };
+            ("goto".to_string(), Some(idx), None)
+        }
+        other => {
+            if let Ok(idx) = other.parse::<usize>() {
+                ("goto".to_string(), Some(idx), None)
+            } else {
+                return err(format!(
+                    "Usage: :DebugTrace [list|goto <index>|clear|summary] (got '{other}')"
+                ));
+            }
+        }
+    };
+    match editor.dap_manager().execution_trace_sync(
+        req_action.clone(),
+        index,
+        limit,
+        std::time::Duration::from_secs(3),
+    ) {
+        Ok(body) => {
+            let total = body.get("total").and_then(|v| v.as_u64()).unwrap_or(0);
+            let cursor = body.get("cursor").and_then(|v| v.as_u64());
+            let traveling = body
+                .get("isTimeTraveling")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if req_action == "list" {
+                let pretty =
+                    serde_json::to_string_pretty(&body).unwrap_or_else(|_| body.to_string());
+                editor.open_scratch_buffer("DebugTrace", &pretty);
+                ok(format!(
+                    "Execution trace: {total} snapshot(s){} (opened in DebugTrace buffer)",
+                    if traveling {
+                        format!(" · time-traveling at #{}", cursor.unwrap_or(0))
+                    } else {
+                        String::new()
+                    }
+                ))
+            } else if req_action == "clear" {
+                ok("Cleared execution trace history")
+            } else if req_action == "goto" {
+                ok(format!(
+                    "Jumped to trace snapshot #{} of {total}",
+                    index.unwrap_or(0)
+                ))
+            } else {
+                ok(format!(
+                    "Execution trace: {total} snapshot(s), cursor={:?}, timeTraveling={traveling}",
+                    cursor
+                ))
+            }
+        }
+        Err(e) => err(format!("Execution trace failed: {e}")),
+    }
+}
+
+/// `:DebugRuntimeInfo [prefix]`: query live JVM loaded classes, contention,
+/// deadlocks, and trace depth via additive DAP `runtimeInfo`.
+pub(super) fn runtime_info(editor: &mut Editor, ex: &Ex) -> CommandResult {
+    if !editor.dap_manager().is_active() {
+        return err("No active debug session");
+    }
+    let prefix = {
+        let p = ex.args.trim();
+        (!p.is_empty()).then(|| p.to_string())
+    };
+    match editor.dap_manager().runtime_info_sync(
+        prefix,
+        Some(100),
+        true,
+        std::time::Duration::from_secs(3),
+    ) {
+        Ok(body) => {
+            let loaded = body
+                .get("totalLoadedClasses")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let deadlocks = body
+                .get("deadlocks")
+                .and_then(|v| v.as_array())
+                .map_or(0, Vec::len);
+            let pretty = serde_json::to_string_pretty(&body).unwrap_or_else(|_| body.to_string());
+            editor.open_scratch_buffer("DebugRuntimeInfo", &pretty);
+            ok(format!(
+                "Runtime info: {loaded} loaded class(es), {deadlocks} deadlock(s) (opened in DebugRuntimeInfo buffer)"
+            ))
+        }
+        Err(e) => err(format!("Runtime info failed: {e}")),
+    }
+}
+
+/// `:DebugStepInPicker`: open fuzzy picker for Smart Step Into (`stepInTargets`).
+pub(super) fn step_in_picker(editor: &mut Editor, _ex: &Ex) -> CommandResult {
+    match editor.open_debug_step_in_picker() {
+        Ok(msg) => ok(msg),
+        Err(msg) => err(msg),
+    }
+}
+
+/// `:DebugWatchpointCursor`: install a write watchpoint on the expression under cursor.
+pub(super) fn watchpoint_cursor(editor: &mut Editor, _ex: &Ex) -> CommandResult {
+    match editor.add_watchpoint_at_cursor() {
+        Ok(msg) => ok(msg),
+        Err(msg) => err(msg),
+    }
 }
 
 #[cfg(test)]
