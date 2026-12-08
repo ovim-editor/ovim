@@ -188,6 +188,14 @@ fn row_line(row: &PanelRow, highlighted: bool, width: usize) -> Line<'static> {
                 ));
             }
         }
+        RowKind::FrameworkFramesToggle { .. } => {
+            spans.push(Span::styled(
+                format!("  {}", row.label),
+                Style::default()
+                    .fg(Color::DarkGray)
+                    .add_modifier(Modifier::ITALIC),
+            ));
+        }
         RowKind::Exception { enabled, .. } => {
             spans.push(Span::styled(
                 format!(

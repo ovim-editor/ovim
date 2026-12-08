@@ -415,6 +415,10 @@ impl Editor {
                 self.toggle_exception_filter_at(index);
             }
             RowKind::Thread { id, .. } => self.select_debug_thread(id),
+            RowKind::FrameworkFramesToggle { .. } => {
+                self.dap_manager.state.show_framework_frames =
+                    !self.dap_manager.state.show_framework_frames;
+            }
             RowKind::Watchpoint { .. } | RowKind::Header | RowKind::Note => {}
         }
         self.mark_dirty();
@@ -940,10 +944,7 @@ impl Editor {
         let (file, line) = self.execution_position()?;
         let current_str = self.buffer().file_path()?;
         let current = Path::new(current_str);
-        let matches_virtual = file
-            .to_str()
-            .is_some_and(|f| f.starts_with("[dap]/") && current_str.ends_with(f));
-        (file == current || matches_virtual).then_some(line)
+        crate::dap::same_debug_path(file, current).then_some(line)
     }
 
     /// Returns the current execution file and line (1-based), if any.
@@ -979,8 +980,11 @@ impl Editor {
             return;
         };
 
-        // Gather variables from the selected frame's scopes (first scope wins on name clash).
+        // Gather variables from the selected frame's scopes (first scope wins on name clash),
+        // plus shallow fields of `this` and any already-fetched object locals.
         let mut vars_by_name: HashMap<String, String> = HashMap::new();
+        let mut this_fields: HashMap<String, String> = HashMap::new();
+        let mut object_fields: HashMap<String, HashMap<String, String>> = HashMap::new();
         let mut return_value: Option<String> = None;
         for scope in &self.dap_manager.state.scopes {
             if let Some(vars) = self
@@ -996,7 +1000,33 @@ impl Editor {
                         }
                         continue;
                     }
-                    if var.name.starts_with('<') || var.name == "this" {
+                    if var.name.starts_with('<') {
+                        continue;
+                    }
+                    if var.variables_reference > 0 {
+                        if let Some(children) = self
+                            .dap_manager
+                            .state
+                            .variables
+                            .get(&var.variables_reference)
+                        {
+                            let entry = object_fields.entry(var.name.clone()).or_default();
+                            for child in children {
+                                if child.name.starts_with('<') || child.name.is_empty() {
+                                    continue;
+                                }
+                                entry
+                                    .entry(child.name.clone())
+                                    .or_insert_with(|| child.value.clone());
+                                if var.name == "this" {
+                                    this_fields
+                                        .entry(child.name.clone())
+                                        .or_insert_with(|| child.value.clone());
+                                }
+                            }
+                        }
+                    }
+                    if var.name == "this" {
                         continue;
                     }
                     vars_by_name
@@ -1006,7 +1036,7 @@ impl Editor {
             }
         }
 
-        if vars_by_name.is_empty() && return_value.is_none() {
+        if vars_by_name.is_empty() && this_fields.is_empty() && return_value.is_none() {
             self.decorations
                 .replace_source(DecorationSource::DebugValue, Vec::new(), &rope);
             return;
@@ -1043,18 +1073,36 @@ impl Editor {
                 }
             }
 
-            if !is_comment && !vars_by_name.is_empty() {
+            if !is_comment && (!vars_by_name.is_empty() || !this_fields.is_empty()) {
                 let mut seen: HashSet<&str> = HashSet::new();
-                for ident in extract_line_identifiers(&line_text) {
-                    if seen.insert(ident) {
-                        if let Some(val) = vars_by_name.get(ident) {
-                            entries.push(format!(
-                                "{ident} = {}",
-                                truncate_inline_debug_value(val, 36)
-                            ));
-                            if entries.len() >= 4 {
-                                break;
-                            }
+                for reference in extract_line_references(&line_text) {
+                    if !seen.insert(reference) {
+                        continue;
+                    }
+                    let resolved = if let Some((owner, field)) = reference.split_once('.') {
+                        object_fields
+                            .get(owner)
+                            .and_then(|fields| fields.get(field))
+                            .map(|val| (reference, val))
+                            .or_else(|| {
+                                (owner != "this")
+                                    .then(|| vars_by_name.get(owner).map(|val| (owner, val)))
+                                    .flatten()
+                                    .filter(|(label, _)| seen.insert(label))
+                            })
+                    } else {
+                        vars_by_name
+                            .get(reference)
+                            .or_else(|| this_fields.get(reference))
+                            .map(|val| (reference, val))
+                    };
+                    if let Some((label, val)) = resolved {
+                        entries.push(format!(
+                            "{label} = {}",
+                            truncate_inline_debug_value(val, 36)
+                        ));
+                        if entries.len() >= 4 {
+                            break;
                         }
                     }
                 }
@@ -1076,7 +1124,8 @@ impl Editor {
                 display_width: crate::display::display_width(&text, 1),
                 text,
                 style: style.clone(),
-                priority: 20,
+                // Beat CodeLens (10) in TUI while staying behind diagnostics (0..=3).
+                priority: 5,
                 source_version: version,
             });
         }
@@ -1210,11 +1259,16 @@ fn truncate_inline_debug_value(val: &str, max_chars: usize) -> String {
     }
 }
 
-fn extract_line_identifiers(line: &str) -> Vec<&str> {
+/// Extracts variable and `owner.field` references on a source line, skipping
+/// string literals, line comments, dot-prefixed bare member names, and direct
+/// method call names (`foo(...)`).
+fn extract_line_references(line: &str) -> Vec<&str> {
     let bytes = line.as_bytes();
-    let mut idents = Vec::new();
+    let mut refs = Vec::new();
     let mut i = 0;
     let mut in_string: Option<u8> = None;
+    let is_ident_start = |b: u8| b.is_ascii_alphabetic() || b == b'_' || b == b'$';
+    let is_ident_cont = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
     while i < bytes.len() {
         let b = bytes[i];
         if let Some(quote) = in_string {
@@ -1236,23 +1290,44 @@ fn extract_line_identifiers(line: &str) -> Vec<&str> {
         if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
             break;
         }
-        if b.is_ascii_alphabetic() || b == b'_' || b == b'$' {
+        if is_ident_start(b) {
             let start = i;
             i += 1;
-            while i < bytes.len()
-                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
-            {
+            while i < bytes.len() && is_ident_cont(bytes[i]) {
                 i += 1;
             }
-            // Skip member accesses like `foo.bar` for `bar` so we don't confuse field names
-            // with locals of the same name.
+            // Skip bare member names after `.` (handled via `owner.field` below).
             if start > 0 && bytes[start - 1] == b'.' {
                 continue;
             }
-            idents.push(&line[start..i]);
+            // Capture `owner.field` (e.g. `this.factor`, `user.name`) when not a method call.
+            if i + 1 < bytes.len() && bytes[i] == b'.' && is_ident_start(bytes[i + 1]) {
+                let mut field_end = i + 2;
+                while field_end < bytes.len() && is_ident_cont(bytes[field_end]) {
+                    field_end += 1;
+                }
+                let mut after = field_end;
+                while after < bytes.len() && bytes[after].is_ascii_whitespace() {
+                    after += 1;
+                }
+                if bytes.get(after) != Some(&b'(') {
+                    refs.push(&line[start..field_end]);
+                    i = field_end;
+                    continue;
+                }
+            }
+            // Skip direct function/method call names like `add(a, b)`.
+            let mut after = i;
+            while after < bytes.len() && bytes[after].is_ascii_whitespace() {
+                after += 1;
+            }
+            if bytes.get(after) == Some(&b'(') {
+                continue;
+            }
+            refs.push(&line[start..i]);
         } else {
             i += 1;
         }
     }
-    idents
+    refs
 }

@@ -814,7 +814,7 @@ pub(super) fn gui_debug_rows(editor: &Editor) -> Vec<GuiDebugRow> {
             match &row.kind {
                 RowKind::Header => in_stack = row.label.starts_with("Call Stack"),
                 RowKind::Note if in_stack => return None,
-                RowKind::Frame { .. } => return None,
+                RowKind::Frame { .. } | RowKind::FrameworkFramesToggle { .. } => return None,
                 _ => {}
             }
             if in_stack {
@@ -824,7 +824,7 @@ pub(super) fn gui_debug_rows(editor: &Editor) -> Vec<GuiDebugRow> {
             let (kind, expandable, expanded, enabled, conditional) = match &row.kind {
                 RowKind::Header => ("header", false, false, None, false),
                 RowKind::Note => ("note", false, false, None, false),
-                RowKind::Frame { .. } => return None,
+                RowKind::Frame { .. } | RowKind::FrameworkFramesToggle { .. } => return None,
                 RowKind::Variable { var_ref, expanded } => {
                     ("variable", *var_ref > 0, *expanded, None, false)
                 }
@@ -898,9 +898,10 @@ pub(super) fn debug_panel(editor: &Editor) -> Option<GuiDebugPanel> {
         stack: debug
             .stack_frames
             .iter()
-            .take(80)
             .enumerate()
+            .take(150)
             .map(|(index, frame)| GuiDebugFrame {
+                index,
                 name: frame.name.clone(),
                 file: frame
                     .source
@@ -910,6 +911,7 @@ pub(super) fn debug_panel(editor: &Editor) -> Option<GuiDebugPanel> {
                     .to_string(),
                 line: frame.line,
                 selected: index == debug.selected_frame,
+                subtle: frame.is_framework_frame(),
             })
             .collect(),
         output: debug

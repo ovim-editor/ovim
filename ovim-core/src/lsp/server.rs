@@ -1644,6 +1644,10 @@ impl LanguageServer {
         let timeout_duration = if method == "initialize" {
             // Java LSP can take 5+ minutes to index large projects on first run
             std::time::Duration::from_secs(300) // 5 minutes for initialize
+        } else if method == "workspace/executeCommand" {
+            // In-process test/run commands (e.g. hyperion.runTest) may need to
+            // compile before running and can legitimately exceed 10 seconds.
+            std::time::Duration::from_secs(30)
         } else {
             std::time::Duration::from_secs(10) // 10s for other requests
         };

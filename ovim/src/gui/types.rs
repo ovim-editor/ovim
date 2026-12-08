@@ -198,6 +198,8 @@ pub struct GuiLine {
     pub display_start: usize,
     pub current: bool,
     pub segments: Vec<GuiSegment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub eol_decorations: Vec<GuiEolDecoration>,
     pub code_lenses: Vec<GuiCodeLens>,
     pub git: Option<String>,
     pub diagnostic: Option<String>,
@@ -211,6 +213,15 @@ pub struct GuiLine {
     /// Fold gutter mark of the innermost fold around the line: `open` and
     /// `closed` on its header, `inside` on the lines below it.
     pub fold: Option<String>,
+}
+
+/// An end-of-line annotation (live inline debug variable values or test result badges).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuiEolDecoration {
+    pub text: String,
+    /// `debugValue`, `testPass`, `testFail`, or `testResult`.
+    pub kind: String,
 }
 
 /// A lens label and the exact document revision it was rendered for.
@@ -775,10 +786,13 @@ pub struct GuiRunLine {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GuiDebugFrame {
+    pub index: usize,
     pub name: String,
     pub file: String,
     pub line: u64,
     pub selected: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub subtle: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

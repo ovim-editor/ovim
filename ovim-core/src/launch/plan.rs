@@ -614,6 +614,104 @@ pub fn pin_surefire_debug_port(argv: &[String], port: u16) -> Option<Vec<String>
     )
 }
 
+/// Replaces Gradle's hardcoded `--debug-jvm` (which always binds port 5005)
+/// with a temporary `--init-script` that binds a free local `port` on
+/// `127.0.0.1` for `Test` and `JavaExec` tasks. Keeping the returned
+/// [`tempfile::NamedTempFile`] alive for the duration of the job ensures the
+/// init script is removed when the debug run ends.
+pub fn pin_gradle_debug_port(
+    argv: &[String],
+    port: u16,
+) -> Option<(Vec<String>, tempfile::NamedTempFile)> {
+    if !argv.iter().any(|a| a == "--debug-jvm") {
+        return None;
+    }
+    use std::io::Write;
+    let mut script = tempfile::Builder::new()
+        .prefix("ovim-gradle-debug-")
+        .suffix(".gradle")
+        .tempfile()
+        .ok()?;
+    let body = format!(
+        concat!(
+            "allprojects {{
+",
+            "    tasks.withType(Test).configureEach {{ t ->
+",
+            "        if (t.metaClass.respondsTo(t, 'debugOptions')) {{
+",
+            "            t.debugOptions {{
+",
+            "                enabled = true
+",
+            "                host = '127.0.0.1'
+",
+            "                port = {port}
+",
+            "                server = true
+",
+            "                suspend = true
+",
+            "            }}
+",
+            "        }} else {{
+",
+            "            t.jvmArgs('-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:{port}')
+",
+            "        }}
+",
+            "    }}
+",
+            "    tasks.withType(JavaExec).configureEach {{ t ->
+",
+            "        if (t.metaClass.respondsTo(t, 'debugOptions')) {{
+",
+            "            t.debugOptions {{
+",
+            "                enabled = true
+",
+            "                host = '127.0.0.1'
+",
+            "                port = {port}
+",
+            "                server = true
+",
+            "                suspend = true
+",
+            "            }}
+",
+            "        }} else {{
+",
+            "            t.jvmArgs('-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:{port}')
+",
+            "        }}
+",
+            "    }}
+",
+            "}}
+"
+        ),
+        port = port
+    );
+    script.write_all(body.as_bytes()).ok()?;
+    script.flush().ok()?;
+    let script_path = script.path().to_string_lossy().into_owned();
+    let mut out = Vec::with_capacity(argv.len() + 1);
+    let mut inserted = false;
+    for arg in argv {
+        if arg == "--debug-jvm" {
+            if !inserted {
+                out.push("--init-script".to_string());
+                out.push(script_path.clone());
+                inserted = true;
+            }
+        } else {
+            out.push(arg.clone());
+        }
+    }
+    Some((out, script))
+}
+
 /// The port of an explicit `-Dmaven.surefire.debug=...address=host:PORT`.
 pub fn surefire_debug_port(argv: &[String]) -> Option<u16> {
     let value = argv
@@ -649,6 +747,19 @@ mod tests {
         let own = argv(&["mvn", "-Dmaven.surefire.debug=-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=localhost:6006"]);
         assert!(pin_surefire_debug_port(&own, 1).is_none());
         assert_eq!(surefire_debug_port(&own), Some(6006));
+    }
+
+    #[test]
+    fn gradle_debug_jvm_gets_a_pinned_port_via_init_script() {
+        let argv = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let plain = argv(&["./gradlew", ":test", "--debug-jvm", "--tests", "A.b"]);
+        let (pinned, script) = pin_gradle_debug_port(&plain, 51234).unwrap();
+        assert!(!pinned.iter().any(|a| a == "--debug-jvm"));
+        let idx = pinned.iter().position(|a| a == "--init-script").unwrap();
+        assert_eq!(pinned[idx + 1], script.path().to_string_lossy());
+        let contents = std::fs::read_to_string(script.path()).unwrap();
+        assert!(contents.contains("port = 51234"));
+        assert!(pin_gradle_debug_port(&argv(&["./gradlew", ":test"]), 51234).is_none());
     }
 
     #[test]

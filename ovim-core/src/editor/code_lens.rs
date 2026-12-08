@@ -85,6 +85,15 @@ pub(crate) struct CodeLensState {
 }
 
 impl CodeLensState {
+    pub(crate) fn abort_inflight_command(&mut self) -> bool {
+        if let Some(cmd) = self.inflight_command.take() {
+            cmd._task.abort();
+            true
+        } else {
+            false
+        }
+    }
+
     fn should_request(&self, path: &str, version: usize, now: Instant) -> bool {
         if self.force {
             return true;
@@ -406,9 +415,11 @@ impl Editor {
     }
 
     fn execute_code_lens(&mut self, lens: LensEntry, mode: LaunchMode) {
-        if lens.command == RUN_LENS_COMMAND
-            || (lens.command == TEST_LENS_COMMAND && mode == LaunchMode::Debug)
-        {
+        if lens.command == TEST_LENS_COMMAND && mode == LaunchMode::Debug {
+            self.debug_test_at_position(lens.line, lens.character);
+            return;
+        }
+        if lens.command == RUN_LENS_COMMAND {
             // Resolve the target at the lens and run/debug it on a real JVM
             // through the launch flow.
             self.launch_at_position(mode, lens.line, lens.character);
@@ -436,6 +447,9 @@ impl Editor {
                 .await;
             let _ = tx.send(result);
         });
+        if let Some(prev) = self.launch.code_lens.inflight_command.take() {
+            prev._task.abort();
+        }
         self.launch.code_lens.inflight_command = Some(InflightCommand {
             _task: task,
             rx,

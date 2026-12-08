@@ -1460,6 +1460,7 @@ mod tests {
             line: 14,
             column: 1,
             can_restart: Some(true),
+            presentation_hint: None,
         }];
         state.scopes = vec![DapScope {
             name: "Locals".to_string(),
@@ -1711,6 +1712,91 @@ mod tests {
         );
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn inline_debug_values_include_this_fields_and_beat_code_lens_priority() {
+        use crate::editor::decoration::DecorationSource;
+
+        let mut editor = Editor::with_content(
+            "class CalculatorTest {
+    int factor = 2;
+    void addsNumbers() {
+        int left = 3 * factor;
+        int right = this.factor + 2;
+        int sum = left + right;
+    }
+}
+",
+        );
+        editor
+            .buffer_mut()
+            .set_file_path("/proj/CalculatorTest.java".to_string());
+        {
+            let state = &mut editor.dap_manager.state;
+            state.session_active = true;
+            state.is_running = false;
+            state.stopped_thread = Some(1);
+            state.execution_file = Some(PathBuf::from("/proj/CalculatorTest.java"));
+            state.execution_line = Some(6);
+            state.scopes = vec![DapScope {
+                name: "Locals".to_string(),
+                variables_reference: 1,
+                expensive: false,
+            }];
+            state.variables.insert(
+                1,
+                vec![
+                    DapVariable {
+                        name: "this".to_string(),
+                        value: "CalculatorTest@1".to_string(),
+                        type_: Some("CalculatorTest".to_string()),
+                        variables_reference: 99,
+                    },
+                    DapVariable {
+                        name: "left".to_string(),
+                        value: "6".to_string(),
+                        type_: Some("int".to_string()),
+                        variables_reference: 0,
+                    },
+                    DapVariable {
+                        name: "right".to_string(),
+                        value: "4".to_string(),
+                        type_: Some("int".to_string()),
+                        variables_reference: 0,
+                    },
+                ],
+            );
+            state.variables.insert(
+                99,
+                vec![DapVariable {
+                    name: "factor".to_string(),
+                    value: "2".to_string(),
+                    type_: Some("int".to_string()),
+                    variables_reference: 0,
+                }],
+            );
+        }
+
+        editor.refresh_debug_inline_values();
+        let debug_decs: Vec<(String, u8)> = editor
+            .decorations
+            .iter_all()
+            .filter(|(_, d)| d.source == DecorationSource::DebugValue)
+            .map(|(_, d)| (d.text.clone(), d.priority))
+            .collect();
+        assert!(
+            debug_decs
+                .iter()
+                .any(|(t, p)| t.contains("left = 6") && t.contains("factor = 2") && *p < 10),
+            "expected bare instance field `factor = 2` and priority < CodeLens(10), got: {debug_decs:?}"
+        );
+        assert!(
+            debug_decs
+                .iter()
+                .any(|(t, _)| t.contains("right = 4") && t.contains("this.factor = 2")),
+            "expected `this.factor = 2` on line 5, got: {debug_decs:?}"
+        );
+    }
+
     #[test]
     fn debug_state_renders_deadlocks_step_targets_watchpoints_and_virtual_sources() {
         let mut editor = Editor::with_content(
@@ -1765,6 +1851,7 @@ mod tests {
                 line: 2,
                 column: 1,
                 can_restart: None,
+                presentation_hint: None,
             }];
             state.update_execution_position();
         }

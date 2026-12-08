@@ -1710,6 +1710,7 @@ function App() {
     }>();
     const terminalDockOpen = () => Boolean(terminalLaunch());
     const [contextDockHidden, setContextDockHidden] = createSignal(false);
+    const [showFrameworkFrames, setShowFrameworkFrames] = createSignal(false);
     // Native menu accelerators fire before the webview sees a key, so the
     // menu must know when the shell owns Ctrl chords (see gui/menu.rs).
     const [terminalFocused, setTerminalFocused] = createSignal(false);
@@ -3339,6 +3340,37 @@ function App() {
                                                             </span>
                                                         )}
                                                     </For>
+                                                    <Show
+                                                        when={
+                                                            (line.eolDecorations
+                                                                ?.length ?? 0) >
+                                                            0
+                                                        }
+                                                    >
+                                                        <span
+                                                            class="eol-decorations"
+                                                            aria-hidden="true"
+                                                        >
+                                                            <For
+                                                                each={
+                                                                    line.eolDecorations
+                                                                }
+                                                            >
+                                                                {(dec) => (
+                                                                    <span
+                                                                        class={`eol-decoration ${dec.kind}`}
+                                                                        title={
+                                                                            dec.text
+                                                                        }
+                                                                    >
+                                                                        {
+                                                                            dec.text
+                                                                        }
+                                                                    </span>
+                                                                )}
+                                                            </For>
+                                                        </span>
+                                                    </Show>
                                                     <span class="code-lenses">
                                                         <For
                                                             each={
@@ -4114,34 +4146,90 @@ function App() {
                         role="listbox"
                         aria-label="Stack frames"
                     >
-                        <For
-                            each={debug().stack}
-                            fallback={
-                                <p class="panel-empty compact">
-                                    No stack frames available
-                                </p>
-                            }
-                        >
-                            {(frame) => (
-                                <button
-                                    type="button"
-                                    role="option"
-                                    aria-selected={frame.selected}
-                                    classList={{ selected: frame.selected }}
-                                    onClick={() => {
-                                        void mutate("gui_select_debug_frame", {
-                                            index: debug().stack.indexOf(frame),
-                                        });
-                                        queueMicrotask(focusEditorInput);
-                                    }}
-                                >
-                                    <b>{frame.name}</b>
-                                    <small>
-                                        {frame.file}:{frame.line}
-                                    </small>
-                                </button>
-                            )}
-                        </For>
+                        {(() => {
+                            const frames = () => debug().stack;
+                            const hasUserFrames = () =>
+                                frames().some((f) => !f.subtle);
+                            const frameworkCount = () =>
+                                frames().filter((f) => f.subtle).length;
+                            const collapseFramework = () =>
+                                hasUserFrames() &&
+                                frameworkCount() > 0 &&
+                                !showFrameworkFrames();
+                            const visibleFrames = () =>
+                                collapseFramework()
+                                    ? frames().filter(
+                                          (f) => !f.subtle || f.selected,
+                                      )
+                                    : frames();
+                            const hiddenCount = () =>
+                                frames().length - visibleFrames().length;
+                            return (
+                                <>
+                                    <For
+                                        each={visibleFrames()}
+                                        fallback={
+                                            <p class="panel-empty compact">
+                                                No stack frames available
+                                            </p>
+                                        }
+                                    >
+                                        {(frame) => (
+                                            <button
+                                                type="button"
+                                                role="option"
+                                                aria-selected={frame.selected}
+                                                classList={{
+                                                    selected: frame.selected,
+                                                    subtle: Boolean(
+                                                        frame.subtle,
+                                                    ),
+                                                }}
+                                                onClick={() => {
+                                                    void mutate(
+                                                        "gui_select_debug_frame",
+                                                        {
+                                                            index: frame.index,
+                                                        },
+                                                    );
+                                                    queueMicrotask(
+                                                        focusEditorInput,
+                                                    );
+                                                }}
+                                            >
+                                                <b>{frame.name}</b>
+                                                <small>
+                                                    {frame.file}:{frame.line}
+                                                </small>
+                                            </button>
+                                        )}
+                                    </For>
+                                    <Show
+                                        when={
+                                            hasUserFrames() &&
+                                            frameworkCount() > 0
+                                        }
+                                    >
+                                        <button
+                                            type="button"
+                                            class="framework-toggle"
+                                            onClick={() => {
+                                                setShowFrameworkFrames(
+                                                    (prev) => !prev,
+                                                );
+                                                queueMicrotask(
+                                                    focusEditorInput,
+                                                );
+                                            }}
+                                        >
+                                            {showFrameworkFrames()
+                                                ? `▾ Hide ${frameworkCount()} library/framework ${frameworkCount() === 1 ? "frame" : "frames"}`
+                                                : `▸ ${hiddenCount()} library/framework ${hiddenCount() === 1 ? "frame" : "frames"}`}
+                                        </button>
+                                    </Show>
+                                </>
+                            );
+                        })()}
                     </div>
                     <div
                         class="debug-rows"

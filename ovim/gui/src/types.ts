@@ -31,12 +31,18 @@ export interface GuiCodeLens {
     version: number;
 }
 
+export interface GuiEolDecoration {
+    text: string;
+    kind: "debugValue" | "testPass" | "testFail" | "testResult";
+}
+
 export interface GuiLine {
     number: number;
     continuation: boolean;
     displayStart: number;
     current: boolean;
     segments: GuiSegment[];
+    eolDecorations?: GuiEolDecoration[];
     codeLenses?: GuiCodeLens[];
     git?: "added" | "modified" | "removed";
     diagnostic?: "error" | "warning" | "information" | "hint";
@@ -423,10 +429,12 @@ export interface GuiDebugPanel {
         label: string;
     }>;
     stack: Array<{
+        index: number;
         name: string;
         file: string;
         line: number;
         selected: boolean;
+        subtle?: boolean;
     }>;
     rows: GuiDebugRow[];
     output: string[];

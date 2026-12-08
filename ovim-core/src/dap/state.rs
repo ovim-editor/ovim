@@ -152,6 +152,9 @@ pub struct DebugState {
     pub stack_frames: Vec<DapStackFrame>,
     /// Currently selected frame index.
     pub selected_frame: usize,
+    /// When false (default), consecutive subtle/framework frames in the Call
+    /// Stack are collapsed behind a single expandable toggle row.
+    pub show_framework_frames: bool,
 
     // ---- Variables ----
     /// Scopes for the selected frame.
@@ -210,6 +213,7 @@ impl DebugState {
             followed_edits: None,
             stack_frames: Vec::new(),
             selected_frame: 0,
+            show_framework_frames: false,
             scopes: Vec::new(),
             variables: HashMap::new(),
             expanded_refs: HashSet::new(),
@@ -239,10 +243,18 @@ impl DebugState {
         entry.iter().map(BreakpointState::shown_line).collect()
     }
 
+    fn breakpoints_for(&self, path: &Path) -> Option<&Vec<BreakpointState>> {
+        self.breakpoints.get(path).or_else(|| {
+            self.breakpoints
+                .iter()
+                .find(|(k, _)| super::same_debug_path(k, path))
+                .map(|(_, v)| v)
+        })
+    }
+
     /// Lines to draw breakpoints on for a file.
     pub fn breakpoint_lines(&self, path: &Path) -> Vec<u64> {
-        self.breakpoints
-            .get(path)
+        self.breakpoints_for(path)
             .map(|bps| bps.iter().map(BreakpointState::shown_line).collect())
             .unwrap_or_default()
     }
@@ -425,8 +437,7 @@ impl DebugState {
 
     /// The breakpoint drawn at `line`, if any.
     pub fn breakpoint_at(&self, path: &Path, line: u64) -> Option<&BreakpointState> {
-        self.breakpoints
-            .get(path)?
+        self.breakpoints_for(path)?
             .iter()
             .find(|bp| bp.shown_line() == line)
     }

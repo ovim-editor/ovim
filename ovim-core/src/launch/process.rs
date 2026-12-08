@@ -424,10 +424,12 @@ pub fn free_port() -> Option<u16> {
     Some(listener.local_addr().ok()?.port())
 }
 
-/// Whether some process listens on local TCP `port`. On Linux this reads
-/// `/proc/net/tcp*` and never connects: a stray connection would look like a
-/// debugger handshake to a JDWP agent and could end its listening. Elsewhere
-/// a connection attempt is the only portable probe.
+/// Whether some process listens on local TCP `port`.
+///
+/// On Linux this reads `/proc/net/tcp*` and on macOS it queries Darwin's
+/// `libproc` socket table (`PROC_PIDFDSOCKETINFO`). Neither connects to the
+/// socket: a stray TCP connect looks like a debugger handshake to HotSpot's
+/// JDWP agent and causes `handshake failed - connection prematurally closed`.
 pub fn port_is_listening(port: u16) -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -444,7 +446,11 @@ pub fn port_is_listening(port: u16) -> bool {
             })
         })
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        macos_port_is_listening(port)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         std::net::TcpStream::connect_timeout(
             &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
@@ -452,6 +458,102 @@ pub fn port_is_listening(port: u16) -> bool {
         )
         .is_ok()
     }
+}
+
+/// Passive macOS TCP listen probe via public Darwin `<libproc.h>` APIs.
+/// Inspects sockets belonging to accessible processes without ever calling
+/// `connect()`, so JDWP agents never receive a premature empty handshake.
+#[cfg(target_os = "macos")]
+fn macos_port_is_listening(port: u16) -> bool {
+    // Public Darwin `<sys/proc_info.h>` ABI constants (stable across x86_64 and arm64).
+    const PROC_PIDFDSOCKETINFO: libc::c_int = 3;
+    const SOCKINFO_TCP: i32 = 2;
+    const TSI_S_LISTEN: i32 = 1;
+    const SOCKET_FDINFO_SIZE: usize = 792;
+    const OFF_SOI_KIND: usize = 256;
+    const OFF_INSI_LPORT: usize = 268;
+    const OFF_TCPSI_STATE: usize = 344;
+
+    let read_i32 = |buf: &[u8; SOCKET_FDINFO_SIZE], off: usize| -> i32 {
+        i32::from_ne_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+    };
+
+    // SAFETY: `proc_listallpids` returns the number of PIDs when given null.
+    let pid_estimate = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    if pid_estimate <= 0 {
+        return false;
+    }
+    let mut pids = vec![0 as libc::pid_t; (pid_estimate as usize) + 64];
+    let buf_bytes = (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
+    // SAFETY: `pids` is sized to `buf_bytes`.
+    let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), buf_bytes) };
+    if count <= 0 {
+        return false;
+    }
+
+    let fd_entry_size = std::mem::size_of::<libc::proc_fdinfo>();
+    let mut fd_buf: Vec<libc::proc_fdinfo> = Vec::new();
+    let mut sock_buf = [0u8; SOCKET_FDINFO_SIZE];
+
+    for &pid in &pids[..(count as usize).min(pids.len())] {
+        if pid <= 0 {
+            continue;
+        }
+        // SAFETY: querying required buffer size for `PROC_PIDLISTFDS`.
+        let needed =
+            unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+        if needed <= 0 {
+            continue;
+        }
+        let capacity = (needed as usize / fd_entry_size) + 8;
+        fd_buf.resize(
+            capacity,
+            libc::proc_fdinfo {
+                proc_fd: 0,
+                proc_fdtype: 0,
+            },
+        );
+        let bytes = (fd_buf.len() * fd_entry_size) as libc::c_int;
+        // SAFETY: `fd_buf` is valid for `bytes` bytes.
+        let got = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDLISTFDS,
+                0,
+                fd_buf.as_mut_ptr().cast(),
+                bytes,
+            )
+        };
+        if got <= 0 {
+            continue;
+        }
+        let n_fds = (got as usize / fd_entry_size).min(fd_buf.len());
+        for fd in &fd_buf[..n_fds] {
+            if fd.proc_fdtype != libc::PROX_FDTYPE_SOCKET as u32 {
+                continue;
+            }
+            // SAFETY: `sock_buf` matches `sizeof(struct socket_fdinfo)` (792 bytes).
+            let r = unsafe {
+                libc::proc_pidfdinfo(
+                    pid,
+                    fd.proc_fd,
+                    PROC_PIDFDSOCKETINFO,
+                    sock_buf.as_mut_ptr().cast(),
+                    SOCKET_FDINFO_SIZE as libc::c_int,
+                )
+            };
+            if r == SOCKET_FDINFO_SIZE as libc::c_int
+                && read_i32(&sock_buf, OFF_SOI_KIND) == SOCKINFO_TCP
+                && read_i32(&sock_buf, OFF_TCPSI_STATE) == TSI_S_LISTEN
+            {
+                let local_port = u16::from_be(read_i32(&sock_buf, OFF_INSI_LPORT) as u16);
+                if local_port == port {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -713,5 +815,23 @@ mod tests {
             }
             assert!(!alive);
         }
+    }
+
+    #[test]
+    fn port_is_listening_detects_bound_listener_without_connecting() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        listener
+            .set_nonblocking(true)
+            .expect("set_nonblocking on listener");
+        let port = listener.local_addr().unwrap().port();
+        assert!(port_is_listening(port));
+        // On Linux and macOS the probe is completely passive and must never queue a TCP connection.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        assert!(
+            listener.accept().is_err(),
+            "passive port_is_listening must not connect to the listening socket"
+        );
+        drop(listener);
+        assert!(!port_is_listening(port));
     }
 }

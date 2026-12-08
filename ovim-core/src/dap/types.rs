@@ -93,6 +93,39 @@ pub struct DapStackFrame {
     /// Whether standard DAP `restartFrame` (Drop Frame) can restart this frame.
     #[serde(default)]
     pub can_restart: Option<bool>,
+    /// Standard DAP presentation hint (`"normal"`, `"label"`, `"subtle"`).
+    #[serde(default)]
+    pub presentation_hint: Option<String>,
+}
+
+impl DapStackFrame {
+    /// Whether this frame belongs to runtime/framework/library internals
+    /// rather than user project code (collapsed behind a toggle by default).
+    pub fn is_framework_frame(&self) -> bool {
+        if self.presentation_hint.as_deref() == Some("subtle") {
+            return true;
+        }
+        if let Some(src) = &self.source {
+            if src.path.is_none() && src.source_reference.unwrap_or(0) > 0 {
+                return true;
+            }
+            if let Some(name) = src.name.as_deref() {
+                if name.starts_with("LambdaForm$") || name.contains("$$Lambda") {
+                    return true;
+                }
+            }
+        }
+        const SUBTLE_NAME_FRAGMENTS: &[&str] = &[
+            "LambdaForm$",
+            "$$Lambda",
+            "java.lang.reflect.",
+            "jdk.internal.",
+            "org.junit.",
+            "worker.org.gradle.",
+            "org.apache.maven.surefire.",
+        ];
+        SUBTLE_NAME_FRAGMENTS.iter().any(|f| self.name.contains(f))
+    }
 }
 
 /// One target returned by standard DAP `stepInTargets`.

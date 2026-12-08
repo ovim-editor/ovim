@@ -51,6 +51,11 @@ pub enum RowKind {
         index: usize,
         verified: bool,
     },
+    /// Toggle showing/hiding subtle JDK/framework/library stack frames.
+    FrameworkFramesToggle {
+        count: usize,
+        expanded: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,18 +194,56 @@ pub fn rows(state: &DebugState) -> Vec<PanelRow> {
             },
         ));
     }
+    let has_user_frames = state.stack_frames.iter().any(|f| !f.is_framework_frame());
+    let framework_count = state
+        .stack_frames
+        .iter()
+        .filter(|f| f.is_framework_frame())
+        .count();
+    let collapse_framework = has_user_frames && framework_count > 0 && !state.show_framework_frames;
+
+    let mut hidden_framework = 0usize;
     for (index, frame) in state.stack_frames.iter().enumerate() {
+        let selected = index == state.selected_frame;
+        if collapse_framework && frame.is_framework_frame() && !selected {
+            hidden_framework += 1;
+            continue;
+        }
         let source = frame
             .source
             .as_ref()
             .and_then(|s| s.name.as_deref())
             .unwrap_or("?");
         rows.push(PanelRow::new(
-            RowKind::Frame {
-                index,
-                selected: index == state.selected_frame,
-            },
+            RowKind::Frame { index, selected },
             format!("{} {}:{}", frame.name, source, frame.line),
+        ));
+    }
+    if hidden_framework > 0 {
+        let plural = if hidden_framework == 1 {
+            "frame"
+        } else {
+            "frames"
+        };
+        rows.push(PanelRow::new(
+            RowKind::FrameworkFramesToggle {
+                count: hidden_framework,
+                expanded: false,
+            },
+            format!("▸ {hidden_framework} library/framework {plural}"),
+        ));
+    } else if has_user_frames && framework_count > 0 && state.show_framework_frames {
+        let plural = if framework_count == 1 {
+            "frame"
+        } else {
+            "frames"
+        };
+        rows.push(PanelRow::new(
+            RowKind::FrameworkFramesToggle {
+                count: framework_count,
+                expanded: true,
+            },
+            format!("▾ Hide {framework_count} library/framework {plural}"),
         ));
     }
 
@@ -426,6 +469,7 @@ mod tests {
             line: 7,
             column: 0,
             can_restart: None,
+            presentation_hint: None,
         }];
         s.scopes = vec![DapScope {
             name: "Locals".into(),
@@ -586,5 +630,83 @@ mod tests {
             .unwrap();
         assert_eq!(wp.label, "Counter.value [write]");
         assert_eq!(wp.value.as_deref(), Some("if value > 10"));
+    }
+
+    #[test]
+    fn framework_stack_frames_collapse_by_default_and_expand_on_toggle() {
+        let mut s = stopped();
+        s.stack_frames = vec![
+            DapStackFrame {
+                id: 1,
+                name: "addsNumbers".into(),
+                source: Some(crate::dap::types::DapSourceResponse {
+                    name: Some("CalculatorTest.java".into()),
+                    path: Some("/proj/CalculatorTest.java".into()),
+                    source_reference: None,
+                }),
+                line: 15,
+                column: 0,
+                can_restart: Some(true),
+                presentation_hint: None,
+            },
+            DapStackFrame {
+                id: 2,
+                name: "invoke".into(),
+                source: Some(crate::dap::types::DapSourceResponse {
+                    name: Some("Method.java".into()),
+                    path: None,
+                    source_reference: Some(10),
+                }),
+                line: 580,
+                column: 0,
+                can_restart: Some(true),
+                presentation_hint: Some("subtle".into()),
+            },
+            DapStackFrame {
+                id: 3,
+                name: "execute".into(),
+                source: Some(crate::dap::types::DapSourceResponse {
+                    name: Some("NodeTestTask.java".into()),
+                    path: None,
+                    source_reference: Some(11),
+                }),
+                line: 138,
+                column: 0,
+                can_restart: Some(false),
+                presentation_hint: Some("subtle".into()),
+            },
+        ];
+
+        // Collapsed by default: 1 user frame + 1 toggle row ("▸ 2 library/framework frames")
+        let collapsed = rows(&s);
+        let frame_rows: Vec<_> = collapsed
+            .iter()
+            .filter(|r| matches!(r.kind, RowKind::Frame { .. }))
+            .collect();
+        assert_eq!(frame_rows.len(), 1);
+        assert!(frame_rows[0].label.contains("addsNumbers"));
+        assert!(collapsed.iter().any(|r| matches!(
+            r.kind,
+            RowKind::FrameworkFramesToggle {
+                count: 2,
+                expanded: false
+            }
+        )));
+
+        // Expanded: all 3 frames + "▾ Hide 2 library/framework frames"
+        s.show_framework_frames = true;
+        let expanded = rows(&s);
+        let expanded_frames: Vec<_> = expanded
+            .iter()
+            .filter(|r| matches!(r.kind, RowKind::Frame { .. }))
+            .collect();
+        assert_eq!(expanded_frames.len(), 3);
+        assert!(expanded.iter().any(|r| matches!(
+            r.kind,
+            RowKind::FrameworkFramesToggle {
+                count: 2,
+                expanded: true
+            }
+        )));
     }
 }

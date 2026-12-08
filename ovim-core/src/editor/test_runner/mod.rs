@@ -240,6 +240,61 @@ impl Editor {
         self.remember_and_begin(&file, cursor_line, request);
     }
 
+    /// Debug the test at a specific 0-based `(line, character)` (e.g. a
+    /// `@Test` code lens). Uses `target: "test"` with a local Gradle/Maven
+    /// fallback when the language server cannot resolve a launch plan.
+    pub fn debug_test_at_position(&mut self, line: usize, character: u32) {
+        let Some(file) = self.buffer().file_path().map(PathBuf::from) else {
+            self.set_status_message("Save the buffer to a file before debugging it");
+            return;
+        };
+        let abs_file = if file.is_absolute() {
+            file
+        } else {
+            std::env::current_dir()
+                .map(|cwd| cwd.join(&file))
+                .unwrap_or(file)
+        };
+        let language = crate::syntax::LanguageRegistry::detect_from_path(&abs_file);
+        if let Some(lang @ (Language::Java | Language::Kotlin)) = language {
+            let file = abs_file;
+            let source = self.buffer().rope().to_string();
+            let project_root = self.launch_project_root(Some(&file));
+            let local = jvm::local_test_plan(
+                TestScope::Nearest,
+                &file,
+                &source,
+                line,
+                lang,
+                &project_root,
+            );
+            let Some(language_id) = self.language_id_for_path(&file.to_string_lossy()) else {
+                self.set_status_message(format!("Don't know how to debug {}", file.display()));
+                return;
+            };
+            let fallback = match local {
+                Ok(local) => Ok(Box::new(local.plan)),
+                Err(message) => Err(message),
+            };
+            let request = crate::editor::LaunchRequest {
+                mode: LaunchMode::Debug,
+                source: crate::editor::LaunchSource::Cursor {
+                    file: file.clone(),
+                    language_id,
+                    line: line as u32,
+                    character,
+                    target: "test".to_string(),
+                    project_root,
+                    fallback,
+                },
+                adapter: None,
+            };
+            self.remember_and_begin(&file, line, request);
+        } else {
+            self.launch_at_position(LaunchMode::Debug, line, character);
+        }
+    }
+
     /// Records `request` for `:TestLast` / `:TestVisit` and starts it.
     fn remember_and_begin(
         &mut self,

@@ -578,7 +578,52 @@ fn project_lines(
             .file_path()
             .map(std::path::Path::new)
             .zip(editor.execution_position())
-            .is_some_and(|(path, (file, line))| file == path && line == line_index as u64 + 1);
+            .is_some_and(|(path, (file, line))| {
+                ovim_core::dap::same_debug_path(file, path) && line == line_index as u64 + 1
+            });
+        let eol_decorations: Vec<GuiEolDecoration> = if focused {
+            use ovim_core::color::Color as CoreColor;
+            use ovim_core::editor::decoration::{DecorationPlacement, DecorationSource};
+            projected_decorations
+                .for_line(line_index)
+                .iter()
+                .filter_map(|dec| {
+                    if !matches!(dec.placement, DecorationPlacement::EndOfLine { .. }) {
+                        return None;
+                    }
+                    match dec.source {
+                        DecorationSource::DebugValue => {
+                            let text = dec
+                                .text
+                                .trim_start()
+                                .strip_prefix("//")
+                                .map(str::trim)
+                                .unwrap_or_else(|| dec.text.trim())
+                                .to_string();
+                            (!text.is_empty()).then(|| GuiEolDecoration {
+                                text,
+                                kind: "debugValue".to_string(),
+                            })
+                        }
+                        DecorationSource::TestResult => {
+                            let text = dec.text.trim().to_string();
+                            let kind = match dec.style.fg {
+                                Some(CoreColor::Green) => "testPass",
+                                Some(CoreColor::Red) => "testFail",
+                                _ => "testResult",
+                            };
+                            (!text.is_empty()).then(|| GuiEolDecoration {
+                                text,
+                                kind: kind.to_string(),
+                            })
+                        }
+                        _ => None,
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let git = buffer
             .git_status()
             .get_line_status(line_index)
@@ -618,6 +663,11 @@ fn project_lines(
                 display_start,
                 current: cursor_line == line_index,
                 segments,
+                eol_decorations: if !continuation {
+                    eol_decorations.clone()
+                } else {
+                    Vec::new()
+                },
                 code_lenses: if focused && !continuation {
                     editor
                         .code_lens_actions(line_index)
@@ -1390,5 +1440,74 @@ pub(super) fn indexed_rgb(index: u8) -> (u8, u8, u8) {
             let gray = 8 + (index - 232) * 10;
             (gray, gray, gray)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ovim_core::color::Color as CoreColor;
+    use ovim_core::editor::decoration::{
+        Decoration, DecorationPlacement, DecorationSource, DecorationStyle,
+    };
+
+    #[test]
+    fn gui_projection_emits_inline_debug_values_and_test_badges_as_eol_decorations() {
+        let mut editor = Editor::with_content(
+            "class Calc {\n    void run() {\n        int x = 6;\n        int y = x + 4;\n    }\n}\n",
+        );
+        let rope = editor.buffer().rope().clone();
+        let version = editor.buffer().version() as u64;
+        editor.decorations.replace_source(
+            DecorationSource::DebugValue,
+            vec![Decoration {
+                placement: DecorationPlacement::EndOfLine {
+                    char_offset: rope.line_to_char(2),
+                },
+                source: DecorationSource::DebugValue,
+                display_width: 10,
+                text: "  // x = 6".to_string(),
+                style: DecorationStyle::new(CoreColor::Gray).with_italic(),
+                priority: 5,
+                source_version: version,
+            }],
+            &rope,
+        );
+        editor.decorations.replace_source(
+            DecorationSource::TestResult,
+            vec![Decoration {
+                placement: DecorationPlacement::EndOfLine {
+                    char_offset: rope.line_to_char(1),
+                },
+                source: DecorationSource::TestResult,
+                display_width: 8,
+                text: "  ✓ 12ms".to_string(),
+                style: DecorationStyle::new(CoreColor::Green),
+                priority: 15,
+                source_version: version,
+            }],
+            &rope,
+        );
+
+        let snap = snapshot(&editor, 1);
+        let lines = &snap.panes[0].lines;
+        let line2 = lines.iter().find(|l| l.number == 2).expect("line 2");
+        let line3 = lines.iter().find(|l| l.number == 3).expect("line 3");
+        assert!(
+            line2
+                .eol_decorations
+                .iter()
+                .any(|d| d.kind == "testPass" && d.text == "✓ 12ms"),
+            "expected testPass eol decoration on line 2, got: {:?}",
+            line2.eol_decorations
+        );
+        assert!(
+            line3
+                .eol_decorations
+                .iter()
+                .any(|d| d.kind == "debugValue" && d.text == "x = 6"),
+            "expected debugValue eol decoration on line 3, got: {:?}",
+            line3.eol_decorations
+        );
     }
 }

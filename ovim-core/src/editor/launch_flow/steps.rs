@@ -166,6 +166,10 @@ impl Editor {
             if let Some(pinned) = plan::pin_surefire_debug_port(&argv, port) {
                 argv = pinned;
                 job.debug_port = Some(port);
+            } else if let Some((pinned, script)) = plan::pin_gradle_debug_port(&argv, port) {
+                argv = pinned;
+                job.debug_port = Some(port);
+                job._debug_init_script = Some(script);
             }
         }
         let spec = CommandSpec {
@@ -292,7 +296,30 @@ impl Editor {
                 );
                 self.fail_job(job, message);
             }
-            Stage::StartingDebugger | Stage::Debugging { .. } => {
+            Stage::StartingDebugger => {
+                // The debuggee/build-tool exited before the adapter finished attaching.
+                self.log_console(
+                    job.run_id,
+                    LineKind::System,
+                    format!("Process finished with exit code {code_text}"),
+                );
+                self.dap_manager.request_stop();
+                if info.killed || job.stopping {
+                    self.finish_job(job, RunOutcome::Stopped, code);
+                } else {
+                    self.finish_test_reports(job, code == Some(0), code);
+                    let tail = last_lines(&job.log, 3);
+                    let message = if tail.is_empty() {
+                        format!("Debuggee exited (exit {code_text}) before debugger attached")
+                    } else {
+                        format!(
+                            "Debuggee exited (exit {code_text}) before debugger attached. Last output: {tail}"
+                        )
+                    };
+                    self.fail_job(job, message);
+                }
+            }
+            Stage::Debugging { .. } => {
                 // The build-tool child of a test-debug session ended.
                 self.log_console(
                     job.run_id,

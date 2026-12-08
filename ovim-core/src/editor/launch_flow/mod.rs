@@ -153,8 +153,10 @@ struct LaunchJob {
     /// A test run shown in the test panel that has not been finalised yet.
     panel_run: bool,
     /// While waiting for a debug JVM that will not print its port (Maven
-    /// surefire): the port to watch.
+    /// surefire) or when Gradle `--debug-jvm` is pinned to a free port.
     debug_port: Option<u16>,
+    /// Temp Gradle `--init-script` created to pin a free JDWP port; deleted on drop.
+    _debug_init_script: Option<tempfile::NamedTempFile>,
 }
 
 fn append_capped(log: &mut String, text: &str) {
@@ -373,7 +375,8 @@ impl Editor {
     pub fn launch_stop(&mut self) -> bool {
         self.launch.queued = None;
         let lookup_cancelled = self.launch.config_lookup.take().is_some();
-        let mut stopped = self.stop_current_job() || lookup_cancelled;
+        let lens_cancelled = self.launch.code_lens.abort_inflight_command();
+        let mut stopped = self.stop_current_job() || lookup_cancelled || lens_cancelled;
         if self.dap_manager.is_active() && self.launch.job.is_none() {
             // A debug session started by hand (not through a launch job).
             self.dap_manager.request_stop();
@@ -504,6 +507,7 @@ impl Editor {
             session_end: None,
             panel_run: false,
             debug_port: None,
+            _debug_init_script: None,
         };
 
         match request.source.clone() {

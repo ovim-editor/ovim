@@ -28,7 +28,39 @@ pub mod state;
 pub mod types;
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// Compares two file paths for debugger matching (execution line, breakpoints,
+/// inline values), tolerating relative vs absolute paths, macOS `/var` vs
+/// `/private/var` symlinks, and `[dap]/...` virtual sources.
+pub fn same_debug_path(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    if let (Some(a_str), Some(b_str)) = (a.to_str(), b.to_str()) {
+        if a_str.starts_with("[dap]/") && b_str.ends_with(a_str) {
+            return true;
+        }
+        if b_str.starts_with("[dap]/") && a_str.ends_with(b_str) {
+            return true;
+        }
+    }
+    let canon = |p: &Path| -> Option<PathBuf> {
+        std::fs::canonicalize(p).ok().or_else(|| {
+            if p.is_relative() {
+                std::env::current_dir()
+                    .ok()
+                    .and_then(|cwd| std::fs::canonicalize(cwd.join(p)).ok())
+            } else {
+                None
+            }
+        })
+    };
+    match (canon(a), canon(b)) {
+        (Some(ca), Some(cb)) => ca == cb,
+        _ => false,
+    }
+}
 use tokio::sync::mpsc;
 
 use session::{

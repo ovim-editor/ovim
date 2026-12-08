@@ -261,6 +261,7 @@ impl Editor {
 
             // Refresh per-file diagnostic caches (counts + current_file_diagnostics)
             self.request_diagnostics_refresh();
+            self.refresh_debug_inline_values();
         }
     }
 

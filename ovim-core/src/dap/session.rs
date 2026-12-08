@@ -1002,8 +1002,37 @@ async fn fetch_frame(
         })
         .await;
     }
+    let scope_refs: std::collections::HashSet<u64> = references.iter().copied().collect();
     references.extend_from_slice(expanded);
+    let mut fetched: std::collections::HashSet<u64> = std::collections::HashSet::new();
+    let mut this_refs: Vec<u64> = Vec::new();
     for reference in references {
+        if !fetched.insert(reference) {
+            continue;
+        }
+        if let Ok(variables) = client.variables(reference).await {
+            if scope_refs.contains(&reference) {
+                for var in &variables {
+                    if var.name == "this" && var.variables_reference > 0 {
+                        this_refs.push(var.variables_reference);
+                    }
+                }
+            }
+            out.result(DapResult::Variables {
+                epoch,
+                reference,
+                variables,
+            })
+            .await;
+        }
+    }
+    // Shallow-fetch `this` instance fields so inline debug value hints can
+    // display referenced fields (`this.foo` / `foo`) immediately on stop
+    // without auto-expanding `this` in the Variables tree.
+    for reference in this_refs {
+        if !fetched.insert(reference) {
+            continue;
+        }
         if let Ok(variables) = client.variables(reference).await {
             out.result(DapResult::Variables {
                 epoch,
