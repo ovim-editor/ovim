@@ -27,6 +27,7 @@ mod windows;
 pub(crate) use parse::{parse, ParsedCmd};
 pub use quickfix::jump_to_quickfix_entry;
 use range::LineRange;
+pub(crate) use set::option_value;
 pub use table::command_names;
 
 use crate::command_result::{err, ok_silent, CommandResult};

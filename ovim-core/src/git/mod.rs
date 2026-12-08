@@ -18,6 +18,35 @@ pub enum LineStatus {
     Removed,
 }
 
+/// What the `+`/`~`/`-` gutter signs compare the working file with
+/// (`:set signbase=`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SignBase {
+    /// The branch's merge-base with its pull base: every line the branch
+    /// changed, committed or not. The default.
+    #[default]
+    PullBase,
+    /// `HEAD`: only uncommitted changes.
+    Head,
+}
+
+impl SignBase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PullBase => "pullbase",
+            Self::Head => "head",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "pullbase" => Some(Self::PullBase),
+            "head" | "HEAD" => Some(Self::Head),
+            _ => None,
+        }
+    }
+}
+
 /// Git status information for a file
 #[derive(Debug, Clone)]
 pub struct GitStatus {
@@ -63,14 +92,20 @@ impl GitStatus {
         self.counts
     }
 
-    /// Computes git status for a file
+    /// Computes git status for a file against `HEAD`.
     pub fn from_file<P: AsRef<Path>>(file_path: P) -> Result<Self> {
-        Self::from_file_with_pullbase(file_path, None)
+        Self::from_file_against(file_path, SignBase::Head, None)
     }
 
-    /// Compare against HEAD by default, or the configured branch's merge-base.
-    pub fn from_file_with_pullbase<P: AsRef<Path>>(
+    /// Computes the gutter signs for a file.
+    ///
+    /// [`SignBase::Head`] shows uncommitted work. [`SignBase::PullBase`] shows
+    /// everything the branch changed since its merge-base with `branch`, or
+    /// with the repository's default branch when `branch` is `None` (the same
+    /// base `:GitDiff` picks). On the default branch itself that is `HEAD`.
+    pub fn from_file_against<P: AsRef<Path>>(
         file_path: P,
+        base: SignBase,
         branch: Option<&str>,
     ) -> Result<Self> {
         let file_path = file_path.as_ref();
@@ -93,25 +128,26 @@ impl GitStatus {
             Err(_) => return Ok(Self::new()),
         };
 
-        // An unborn repository compares against the empty tree. A configured
-        // pull base still needs a real HEAD to resolve its merge-base.
+        // An unborn repository compares against the empty tree, whatever the
+        // configured base: there is nothing to take a merge-base with yet.
         let head_commit = match repo.head() {
             Ok(head) => Some(head.peel_to_commit()?),
             Err(error) if error.code() == git2::ErrorCode::UnbornBranch => None,
             Err(error) => return Err(error.into()),
         };
-        let base_commit = if let Some(branch) = branch {
-            let base = crate::native_diff::resolve_pullbase(file_path, Some(branch))?;
-            let base_oid = repo
-                .revparse_single(base.base_ref().unwrap())?
-                .peel_to_commit()?
-                .id();
-            let head = head_commit.as_ref().ok_or_else(|| {
-                anyhow::anyhow!("Cannot resolve a pull base before the first commit")
-            })?;
-            Some(repo.find_commit(repo.merge_base(head.id(), base_oid)?)?)
-        } else {
-            head_commit
+        let base_commit = match (base, head_commit) {
+            (_, None) => None,
+            (SignBase::Head, Some(head)) => Some(head),
+            (SignBase::PullBase, Some(head)) => {
+                let review = crate::native_diff::resolve_pullbase(file_path, branch)?;
+                match review.base_ref() {
+                    Some(base_ref) if base_ref != "HEAD" => {
+                        let base_oid = repo.revparse_single(base_ref)?.peel_to_commit()?.id();
+                        Some(repo.find_commit(repo.merge_base(head.id(), base_oid)?)?)
+                    }
+                    _ => Some(head),
+                }
+            }
         };
         let head_tree = base_commit
             .as_ref()

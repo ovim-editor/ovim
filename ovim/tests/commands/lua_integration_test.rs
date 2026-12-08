@@ -272,6 +272,32 @@ fn pullbase_lua_path_overrides_support_spaces_and_clear_individually() {
 }
 
 #[test]
+fn lua_sets_signbase_and_per_language_inlay_hints() {
+    use ovim_core::git::SignBase;
+    let mut editor = Editor::new();
+    editor.enable_lua().unwrap();
+    editor.execute_lua("vim.opt.signbase = 'head'").unwrap();
+    editor
+        .execute_lua("vim.opt.inlay_hints = { default = false, Rust = true, python = false }")
+        .unwrap();
+    editor.process_lua_commands().unwrap();
+    assert_eq!(editor.options.sign_base, SignBase::Head);
+    assert!(!editor.options.inlay_hints);
+    assert_eq!(
+        editor.options.inlay_hints_languages.get("rust"),
+        Some(&true)
+    );
+    assert_eq!(
+        editor.options.inlay_hints_languages.get("python"),
+        Some(&false)
+    );
+    assert!(editor.execute_lua("vim.opt.signbase = 'index'").is_err());
+    assert!(editor
+        .execute_lua("vim.opt.inlay_hints = { rust = 'yes' }")
+        .is_err());
+}
+
+#[test]
 fn idle_lua_ticks_do_not_copy_the_buffer() {
     // 20 MB of text: copying it into a String every tick (what the bridge
     // used to do) costs several milliseconds per tick, so 200 idle ticks

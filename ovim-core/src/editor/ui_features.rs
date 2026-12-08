@@ -200,7 +200,8 @@ impl Editor {
         }
     }
 
-    /// Recompute signs when pullbase changes, invalidating older background results.
+    /// Recompute signs when `pullbase` or `signbase` changes, invalidating
+    /// older background results.
     pub fn refresh_pullbase_gutters(&mut self) {
         self.git_refresh_generation = self.git_refresh_generation.wrapping_add(1);
         let paths: Vec<String> = self
@@ -280,6 +281,7 @@ impl Editor {
         let generation = self.git_refresh_generation;
         let global = self.options.pullbase.clone();
         let overrides = self.options.pullbase_paths.clone();
+        let sign_base = self.options.sign_base;
         self.git_refresh_in_flight += 1;
         runtime.spawn_blocking(move || {
             // A failed refresh clears the signs instead of leaving stale ones.
@@ -288,7 +290,7 @@ impl Editor {
                 global.as_deref(),
                 &overrides,
             )
-            .and_then(|branch| crate::git::GitStatus::from_file_with_pullbase(&path, branch))
+            .and_then(|branch| crate::git::GitStatus::from_file_against(&path, sign_base, branch))
             .unwrap_or_default();
             let blame = if blame_enabled {
                 crate::git::GitBlame::from_file(&path)

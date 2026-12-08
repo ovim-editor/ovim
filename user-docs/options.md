@@ -56,10 +56,41 @@ Add extra columns of normal (unshaded) background between the text edge and the 
 :set inlay_hints     " Show language-server inlay hints (default)
 :set noinlay_hints   " Hide them
 :set inlay_hints!    " Toggle
-:set inlay_hints?    " Show current value
+:set inlay_hints?    " Show current value and per-language overrides
+```
+
+Add `lang=` to set them for some languages only. A language setting wins over
+the global one in both directions:
+
+```vim
+:set noinlay_hints lang=python          " off in Python files
+:set inlay_hints lang=rust,go           " on in Rust and Go, even with :set noinlay_hints
+:set inlay_hints! lang=java             " toggle for Java
+:set inlay_hints? lang=python           " show what applies to Python
+:set inlay_hints& lang=python           " follow the global setting again
+:unset inlay_hints lang=python          " same
+```
+
+The language is the language server's id (`rust`, `python`, `typescript`,
+`typescriptreact`, `java`) or ovim's own language id; `ovim lsp languages` lists
+them. In `init.lua`:
+
+```lua
+vim.opt.inlay_hints = false                                   -- everywhere
+vim.opt.inlay_hints = { python = false }                      -- off for Python only
+vim.opt.inlay_hints = { default = false, rust = true }        -- only Rust
 ```
 
 See [Inlay hints](project-tools.md#inlay-hints) for what they show.
+
+## Git Signs
+
+```vim
+:set signbase=pullbase   " signs show what the branch changed (default)
+:set signbase=head       " signs show only uncommitted changes
+```
+
+See [Git signs](configuration.md#git-signs).
 
 ## Tabs and Indentation
 
@@ -176,7 +207,8 @@ These options apply when `:set nowrap` and lines extend past the viewport.
 
 ## Querying Options
 
-Add `?` to any option name to see its current value:
+`:help` lists every option with its current value. `:help {option}` explains
+one. Add `?` to any option name to see its current value:
 
 ```vim
 :set textwidth?      " Shows: textwidth=80

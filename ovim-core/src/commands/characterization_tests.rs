@@ -45,6 +45,18 @@ enum Out {
 
 type Check = fn(&Editor) -> Result<(), String>;
 
+/// `:help` left the help page `name` in front.
+fn help_page_is(editor: &Editor, name: &str) -> Result<(), String> {
+    let path = editor.buffer().file_path().unwrap_or_default();
+    if editor.is_help_buffer() && path.ends_with(&format!("[help]/{name}.md")) {
+        Ok(())
+    } else {
+        Err(format!(
+            "expected help page {name}, current buffer is {path:?}"
+        ))
+    }
+}
+
 struct Case {
     cmd: &'static str,
     text: &'static str,
@@ -396,10 +408,11 @@ fn cases() -> Vec<Case> {
             .keys("x")
             .is("\"[No Name]\" [Modified] line 2 of 4 --50%--"),
         case("pwd").ok(Starts("/")),
-        case("help keybindings").ok(Starts("Keybinding compatibility guide")),
-        case("help keys").ok(Starts("Keybinding compatibility guide")),
-        case("help").err(Starts("E149: Sorry, no help")),
-        case("h foo").fails("E149: Sorry, no help for foo"),
+        case("help keybindings").check(|editor| help_page_is(editor, "keys")),
+        case("help keys").check(|editor| help_page_is(editor, "keys")),
+        case("help").check(|editor| help_page_is(editor, "help")),
+        case("h signbase").check(|editor| help_page_is(editor, "configuration")),
+        case("h qqqzzz").fails("E149: Sorry, no help for qqqzzz; :help lists the topics"),
         case("colo").ok(Starts("Current: ")),
         case("colorscheme").ok(Starts("Current: ")),
         case("colo nosuch").err(Has("Available schemes")),

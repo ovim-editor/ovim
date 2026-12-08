@@ -75,6 +75,7 @@ pub mod fuzzy;
 mod git_signs_tests;
 pub mod git_tools;
 pub mod grep;
+mod help_view;
 #[cfg(test)]
 mod incremental_wrap_tests;
 mod input;
@@ -311,6 +312,9 @@ pub struct EditorOptions {
     pub pullbase: Option<String>,
     /// Canonical directory overrides; the closest ancestor of the repo root wins.
     pub pullbase_paths: std::collections::BTreeMap<std::path::PathBuf, String>,
+    /// What the gutter's git signs compare against (`:set signbase=`):
+    /// the pull base (default) or `HEAD`.
+    pub sign_base: crate::git::SignBase,
     /// Conceal markdown constructs (links, images) when rendering (default: true)
     pub markdown_conceal: bool,
     /// Background color for textwidth margins
@@ -324,6 +328,10 @@ pub struct EditorOptions {
     /// Request and render LSP inlay hints (default: true).
     /// `:set noinlay_hints` or `vim.opt.inlay_hints = false` turns them off.
     pub inlay_hints: bool,
+    /// Per-language overrides of `inlay_hints`, keyed by lowercase language
+    /// id (`:set noinlay_hints lang=python`). An entry wins over the global
+    /// switch in both directions.
+    pub inlay_hints_languages: std::collections::BTreeMap<String, bool>,
     /// Open the completion menu automatically while typing in insert mode
     /// (identifier characters and server trigger characters). Ctrl-Space
     /// always works. Default: true.
@@ -381,12 +389,14 @@ impl Default for EditorOptions {
             blame: false,
             pullbase: None,
             pullbase_paths: Default::default(),
+            sign_base: crate::git::SignBase::default(),
             markdown_conceal: true,
             margin_color: MarginColor::None,
             margin_padding: 0,
             makeprg: "cargo build".to_string(),
             lsp_auto_install: AutoInstallMode::default(),
             inlay_hints: true,
+            inlay_hints_languages: Default::default(),
             autocomplete: true,
             autocomplete_min_chars: 2,
             autocomplete_delay_ms: 40,

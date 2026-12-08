@@ -139,6 +139,19 @@ const BOOL_OPTIONS: &[BoolOption] = &[
         },
     },
     BoolOption {
+        name: "blame",
+        alias: "",
+        get: |e| e.options.blame,
+        set: |e, v| {
+            e.options.blame = v;
+            if v {
+                e.buffer_mut().load_git_blame();
+            } else {
+                e.buffer_mut().clear_git_blame();
+            }
+        },
+    },
+    BoolOption {
         name: "test_watch",
         alias: "testwatch",
         get: |e| e.options.test_watch,
@@ -179,10 +192,12 @@ fn query_option(name: &str, editor: &Editor) -> Option<CommandResult> {
     // its setter has side effects). See try_set_bool for the toggle path.
     if name == "inlay_hints" || name == "inlayhints" {
         let val = editor.options.inlay_hints;
-        return Some(ok(Some(format!(
-            "  {}inlay_hints",
-            if val { "" } else { "no" }
-        ))));
+        let mut message = format!("  {}inlay_hints", if val { "" } else { "no" });
+        for (language, enabled) in &editor.options.inlay_hints_languages {
+            let prefix = if *enabled { "" } else { "no" };
+            message.push_str(&format!("\n  {prefix}inlay_hints lang={language}"));
+        }
+        return Some(ok(Some(message)));
     }
 
     // Value options
@@ -230,6 +245,8 @@ fn query_option(name: &str, editor: &Editor) -> Option<CommandResult> {
             }
         ),
         "pullbase" => format!("  pullbase={}", opts.pullbase.as_deref().unwrap_or("")),
+        "signbase" => format!("  signbase={}", opts.sign_base.as_str()),
+        "makeprg" | "mp" => format!("  makeprg={}", opts.makeprg),
         "marginpadding" => format!("  marginpadding={}", opts.margin_padding),
         "autoinstall" => format!(
             "  autoinstall={}",
@@ -242,6 +259,25 @@ fn query_option(name: &str, editor: &Editor) -> Option<CommandResult> {
         _ => return None,
     };
     Some(ok(Some(msg)))
+}
+
+/// An option's current value as `:set {name}?` shows it (`nowrap`,
+/// `tabstop=4`), or `None` for an unknown option.
+pub(crate) fn option_value(editor: &Editor, name: &str) -> Option<String> {
+    if matches!(name, "pseudocode" | "pseudo") {
+        let prefix = if editor.is_pseudocode_buffer() {
+            ""
+        } else {
+            "no"
+        };
+        return Some(format!("{prefix}pseudocode"));
+    }
+    match query_option(name, editor)? {
+        CommandResult::Success(success) => {
+            success.message.map(|message| message.trim().to_string())
+        }
+        _ => None,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -283,12 +319,12 @@ fn try_set_bool(opt_name: &str, editor: &mut Editor) -> Option<CommandResult> {
     // (OV-00259)
     if opt_name == "inlay_hints" || opt_name == "inlayhints" {
         editor.options.inlay_hints = true;
-        editor.invalidate_inlay_hints_slot();
+        editor.apply_inlay_hint_options();
         return Some(ok(None));
     }
     if opt_name == "noinlay_hints" || opt_name == "noinlayhints" {
         editor.options.inlay_hints = false;
-        editor.clear_inlay_hints_state();
+        editor.apply_inlay_hint_options();
         return Some(ok(None));
     }
 
@@ -504,6 +540,16 @@ fn handle_value_option(name: &str, value: &str, editor: &mut Editor) -> Option<C
             editor.refresh_diff_review();
             ok(Some(format!("  pullbase={value}")))
         }
+        "signbase" => match crate::git::SignBase::parse(value) {
+            Some(base) => {
+                editor.options.sign_base = base;
+                editor.refresh_pullbase_gutters();
+                ok(Some(format!("  signbase={}", base.as_str())))
+            }
+            None => err(format!(
+                "Invalid signbase value: {value} (use 'pullbase' or 'head')"
+            )),
+        },
         "makeprg" | "mp" => {
             if value.is_empty() {
                 err("makeprg cannot be empty")
@@ -613,10 +659,68 @@ fn handle_pullbase_path(editor: &mut Editor, option: &str, path: &str) -> Comman
     ok(Some(message))
 }
 
+/// `:set inlay_hints lang=rust,go`, `:set noinlay_hints lang=python`,
+/// `:set inlay_hints! lang=…`, `:set inlay_hints& lang=…` (drop the override,
+/// following the global switch again) and `:set inlay_hints? lang=…`.
+fn handle_inlay_hints_language(
+    editor: &mut Editor,
+    option: &str,
+    languages: &str,
+) -> CommandResult {
+    let languages: Vec<String> = languages
+        .split(',')
+        .map(|language| language.trim().to_ascii_lowercase())
+        .filter(|language| !language.is_empty())
+        .collect();
+    if languages.is_empty() {
+        return err("Use set inlay_hints lang=<language>[,<language>...]");
+    }
+    let option = option.replace("inlayhints", "inlay_hints");
+    let global = editor.options.inlay_hints;
+    let overrides = &mut editor.options.inlay_hints_languages;
+    if option == "inlay_hints?" {
+        let lines: Vec<String> = languages
+            .iter()
+            .map(|language| {
+                let (enabled, source) = match overrides.get(language) {
+                    Some(enabled) => (*enabled, ""),
+                    None => (global, "  (global)"),
+                };
+                let prefix = if enabled { "" } else { "no" };
+                format!("  {prefix}inlay_hints lang={language}{source}")
+            })
+            .collect();
+        return ok(Some(lines.join("\n")));
+    }
+    for language in &languages {
+        match option.as_str() {
+            "inlay_hints" => {
+                overrides.insert(language.clone(), true);
+            }
+            "noinlay_hints" => {
+                overrides.insert(language.clone(), false);
+            }
+            "inlay_hints&" => {
+                overrides.remove(language);
+            }
+            "inlay_hints!" => {
+                let current = overrides.get(language).copied().unwrap_or(global);
+                overrides.insert(language.clone(), !current);
+            }
+            _ => return err("lang= only applies to inlay_hints"),
+        }
+    }
+    editor.apply_inlay_hint_options();
+    ok(None)
+}
+
 /// Handle one `:set` argument.
 pub(super) fn handle_set_command(editor: &mut Editor, args: &str) -> CommandResult {
     if let Some(result) = handle_pseudocode_option(editor, args) {
         return result;
+    }
+    if let Some((option, languages)) = args.split_once(" lang=") {
+        return handle_inlay_hints_language(editor, option.trim(), languages);
     }
     // The path consumes the remainder, allowing directory names with spaces.
     if let Some((option, path)) = args.split_once(" path=") {
@@ -656,6 +760,12 @@ pub(super) fn handle_set_command(editor: &mut Editor, args: &str) -> CommandResu
 
     if opt_value.is_none() && matches!(opt_name, "pullbase&" | "nopullbase") {
         return handle_value_option("pullbase", "", editor).unwrap();
+    }
+    if opt_value.is_none() && opt_name == "signbase&" {
+        return handle_value_option("signbase", "pullbase", editor).unwrap();
+    }
+    if opt_value.is_none() && matches!(opt_name, "inlay_hints&" | "inlayhints&") {
+        return try_set_bool("inlay_hints", editor).unwrap();
     }
 
     // Check for query (option?)
@@ -987,6 +1097,109 @@ mod tests {
         assert!(matches!(result, CommandResult::Success(_)));
         assert!(!ed.options.inlay_hints);
         assert!(ed.lsp.state.inlay_hints.is_empty());
+    }
+
+    fn message(result: CommandResult) -> String {
+        match result {
+            CommandResult::Success(s) => s.message.map(|m| m.to_string()).unwrap_or_default(),
+            CommandResult::Error(e) => panic!("unexpected error: {}", e.error),
+        }
+    }
+
+    #[test]
+    fn signbase_defaults_to_the_pull_base_and_accepts_head() {
+        use crate::git::SignBase;
+        let mut ed = make_editor();
+        assert_eq!(ed.options.sign_base, SignBase::PullBase);
+        assert_eq!(
+            message(handle_set_command(&mut ed, "signbase?")),
+            "  signbase=pullbase"
+        );
+        handle_set_command(&mut ed, "signbase=head");
+        assert_eq!(ed.options.sign_base, SignBase::Head);
+        handle_set_command(&mut ed, "signbase&");
+        assert_eq!(ed.options.sign_base, SignBase::PullBase);
+        assert!(matches!(
+            handle_set_command(&mut ed, "signbase=index"),
+            CommandResult::Error(_)
+        ));
+    }
+
+    #[test]
+    fn inlay_hints_language_overrides_win_over_the_global_switch() {
+        let mut ed = make_editor();
+        handle_set_command(&mut ed, "noinlay_hints lang=Python");
+        assert!(!ed.inlay_hints_enabled_for_path("/p/a.py"));
+        assert!(ed.inlay_hints_enabled_for_path("/p/a.rs"));
+
+        handle_set_command(&mut ed, "noinlay_hints");
+        handle_set_command(&mut ed, "inlay_hints lang=rust,go");
+        assert!(ed.inlay_hints_enabled_for_path("/p/a.rs"));
+        assert!(ed.inlay_hints_enabled_for_path("/p/a.go"));
+        assert!(!ed.inlay_hints_enabled_for_path("/p/a.ts"));
+        assert_eq!(
+            message(handle_set_command(&mut ed, "inlay_hints?")),
+            "  noinlay_hints\n  inlay_hints lang=go\n  noinlay_hints lang=python\n  inlay_hints lang=rust"
+        );
+        assert_eq!(
+            message(handle_set_command(&mut ed, "inlay_hints? lang=rust,ruby")),
+            "  inlay_hints lang=rust\n  noinlay_hints lang=ruby  (global)"
+        );
+
+        handle_set_command(&mut ed, "inlay_hints! lang=rust");
+        assert!(!ed.inlay_hints_enabled_for_path("/p/a.rs"));
+        handle_set_command(&mut ed, "inlay_hints& lang=rust");
+        assert!(!ed.options.inlay_hints_languages.contains_key("rust"));
+        crate::commands::execute_command(&mut ed, "unset inlay_hints lang=go");
+        assert!(!ed.options.inlay_hints_languages.contains_key("go"));
+        assert!(matches!(
+            handle_set_command(&mut ed, "wrap lang=rust"),
+            CommandResult::Error(_)
+        ));
+    }
+
+    #[test]
+    fn turning_hints_off_for_the_current_language_clears_them() {
+        let mut ed = make_editor();
+        ed.set_file_path("/p/main.py".to_string());
+        ed.lsp.state.inlay_hints.push(lsp_types::InlayHint {
+            position: lsp_types::Position::new(0, 0),
+            label: lsp_types::InlayHintLabel::String(": x".to_string()),
+            kind: None,
+            text_edits: None,
+            tooltip: None,
+            padding_left: None,
+            padding_right: None,
+            data: None,
+        });
+        handle_set_command(&mut ed, "noinlay_hints lang=rust");
+        assert_eq!(
+            ed.lsp.state.inlay_hints.len(),
+            1,
+            "other languages keep theirs"
+        );
+        handle_set_command(&mut ed, "noinlay_hints lang=python");
+        assert!(ed.lsp.state.inlay_hints.is_empty());
+    }
+
+    #[test]
+    fn every_set_option_has_help_and_every_help_option_is_queryable() {
+        for option in crate::help::OPTIONS {
+            let ed = make_editor();
+            assert!(
+                option_value(&ed, option.name).is_some(),
+                "{} has help but :set {}? fails",
+                option.name,
+                option.name
+            );
+        }
+        for option in BOOL_OPTIONS {
+            assert!(
+                crate::help::option(option.name).is_some(),
+                "{} has no :help entry",
+                option.name
+            );
+        }
     }
 
     #[test]

@@ -5,11 +5,6 @@ impl Editor {
     /// Returns true when inlay hints need refreshing and the debounce
     /// window has elapsed. Delegates to `TrackedSlot::needs_refresh()`.
     pub fn inlay_hints_refresh_needed(&self) -> bool {
-        // Off-switch: with `:set noinlay_hints` we never request hints from
-        // the LSP and never trigger a refresh.
-        if !self.options.inlay_hints {
-            return false;
-        }
         if self.lsp.state.lsp_manager.is_none() {
             return false;
         }
@@ -18,6 +13,11 @@ impl Editor {
             return false;
         };
         if self.language_id_for_path(file_path).is_none() {
+            return false;
+        }
+        // Off-switch: with `:set noinlay_hints` (globally or for this
+        // language) we never request hints from the LSP.
+        if !self.inlay_hints_enabled_for_path(file_path) {
             return false;
         }
         self.lsp.slots.inlay_hints.needs_refresh()
@@ -31,12 +31,6 @@ impl Editor {
     /// reply gets dropped by the version-mismatch guard in
     /// `poll_pending_inlay_hint_response`, producing visual stalls.
     pub async fn request_inlay_hints_refresh(&mut self) {
-        // Off-switch: defensive double-check. The event loop already gates
-        // on `inlay_hints_refresh_needed()`, but if anything else calls this
-        // directly we still want it to be a no-op when the option is off.
-        if !self.options.inlay_hints {
-            return;
-        }
         let Some(lsp) = self.lsp.state.lsp_manager.clone() else {
             return;
         };
@@ -44,6 +38,13 @@ impl Editor {
         let Some(file_path) = self.buffer().file_path().map(|p| p.to_string()) else {
             return;
         };
+
+        // Off-switch: defensive double-check. The event loop already gates
+        // on `inlay_hints_refresh_needed()`, but if anything else calls this
+        // directly we still want it to be a no-op when the option is off.
+        if !self.inlay_hints_enabled_for_path(&file_path) {
+            return;
+        }
 
         let Some(uri) = crate::lsp::uri_from_file_path(&file_path) else {
             return;
@@ -114,6 +115,53 @@ impl Editor {
         Position {
             line: last_line as u32,
             character: character as u32,
+        }
+    }
+
+    /// Whether inlay hints are on for the file at `path`: a per-language
+    /// override (`:set noinlay_hints lang=python`) wins over the global
+    /// `inlay_hints` switch. Overrides match the LSP language id
+    /// (`typescriptreact`) or the language's own id (`typescript`).
+    pub fn inlay_hints_enabled_for_path(&self, path: &str) -> bool {
+        let overrides = &self.options.inlay_hints_languages;
+        if !overrides.is_empty() {
+            for key in self.inlay_hint_language_keys(path) {
+                if let Some(enabled) = overrides.get(&key) {
+                    return *enabled;
+                }
+            }
+        }
+        self.options.inlay_hints
+    }
+
+    /// The names a per-language inlay hint override can use for `path`, most
+    /// specific first.
+    pub fn inlay_hint_language_keys(&self, path: &str) -> Vec<String> {
+        let mut keys = Vec::new();
+        if let Some(id) = self.language_id_for_path(path) {
+            keys.push(id.to_ascii_lowercase());
+        }
+        if let Some(language) = self.language_catalog.detect(path) {
+            let id = language.config.id.to_ascii_lowercase();
+            if !keys.contains(&id) {
+                keys.push(id);
+            }
+        }
+        keys
+    }
+
+    /// Re-applies the inlay hint options to the current buffer after one of
+    /// them changed: fetch hints if they are now on for it, or wipe the ones
+    /// on screen if they are now off.
+    pub fn apply_inlay_hint_options(&mut self) {
+        let enabled = match self.buffer().file_path() {
+            Some(path) => self.inlay_hints_enabled_for_path(path),
+            None => self.options.inlay_hints,
+        };
+        if enabled {
+            self.invalidate_inlay_hints_slot();
+        } else {
+            self.clear_inlay_hints_state();
         }
     }
 

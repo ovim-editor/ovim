@@ -232,6 +232,21 @@ Debuggee output goes to the run console, and it is still there after the
 program ends. When the session ends the execution marker is cleared and the
 adapter process is stopped.
 
+## Debug and test options
+
+```vim
+:set nodebug_auto_reload   " don't hot-swap saved files into a running session
+:set nodebug_inline_values " don't show variable values at the end of lines while paused
+:set test_watch            " run impacted tests on every save (same as :TestWatch)
+```
+
+`debug_auto_reload` (on by default) redefines the classes of a saved file in
+the running debuggee when the adapter advertises `supportsRedefineClasses`.
+`debug_inline_values` (on by default) draws the values of local variables
+after the lines that use them while the debugger is paused. `test_watch` (off
+by default) runs the tests a save affects when the language server offers
+`hyperion.runImpactedTests`, and marks each test with a pass/fail badge.
+
 ## Server commands
 
 `:LspExec <command> [json args...]` runs a `workspace/executeCommand` on the

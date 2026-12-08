@@ -391,7 +391,33 @@ fn create_opt_table(lua: &Lua, bridge: EditorBridge) -> Result<Table<'_>> {
                 "inlay_hints" | "inlayhints" => match value {
                     mlua::Value::Boolean(true) => "set inlay_hints".to_string(),
                     mlua::Value::Boolean(false) => "set noinlay_hints".to_string(),
-                    _ => return Err(mlua::Error::external("inlay_hints must be boolean")),
+                    // `{ default = false, rust = true }`: `default` is the
+                    // global switch, every other key a language override.
+                    mlua::Value::Table(table) => {
+                        for pair in table.pairs::<String, mlua::Value>() {
+                            let (language, enabled) = pair?;
+                            let mlua::Value::Boolean(enabled) = enabled else {
+                                return Err(mlua::Error::external(format!(
+                                    "inlay_hints.{language} must be boolean"
+                                )));
+                            };
+                            let prefix = if enabled { "" } else { "no" };
+                            let command = if language == "default" {
+                                format!("set {prefix}inlay_hints")
+                            } else {
+                                format!("set {prefix}inlay_hints lang={language}")
+                            };
+                            bridge_clone
+                                .execute_command(command)
+                                .map_err(mlua::Error::external)?;
+                        }
+                        return Ok(());
+                    }
+                    _ => {
+                        return Err(mlua::Error::external(
+                            "inlay_hints must be a boolean or a table of language = boolean",
+                        ))
+                    }
                 },
                 "debug_auto_reload" | "debugautoreload" => match value {
                     mlua::Value::Boolean(true) => "set debug_auto_reload".to_string(),
@@ -421,6 +447,22 @@ fn create_opt_table(lua: &Lua, bridge: EditorBridge) -> Result<Table<'_>> {
                 "pseudo" | "pseudocode" => match value {
                     mlua::Value::Boolean(enabled) => format!("set pseudocode={enabled}"),
                     _ => return Err(mlua::Error::external("pseudocode must be boolean")),
+                },
+                "signbase" => match value {
+                    mlua::Value::String(s) => {
+                        let base = s.to_str()?;
+                        if crate::git::SignBase::parse(base).is_none() {
+                            return Err(mlua::Error::external(
+                                "signbase must be \"pullbase\" or \"head\"",
+                            ));
+                        }
+                        format!("set signbase={base}")
+                    }
+                    _ => {
+                        return Err(mlua::Error::external(
+                            "signbase must be \"pullbase\" or \"head\"",
+                        ))
+                    }
                 },
                 "pullbase" => match value {
                     mlua::Value::Nil => "set pullbase=".to_string(),

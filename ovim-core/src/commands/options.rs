@@ -10,7 +10,10 @@ use crate::editor::{Editor, KeyMapManager, MapMode};
 /// `:se[t] {option} ...`: each option in turn (vim), except a `path=`
 /// value, which takes the rest of the line. Bare `:set` lists options.
 pub(super) fn set(editor: &mut Editor, ex: &Ex) -> CommandResult {
-    if ex.args.contains(" path=") || !ex.args.contains(char::is_whitespace) {
+    if ex.args.contains(" path=")
+        || ex.args.contains(" lang=")
+        || !ex.args.contains(char::is_whitespace)
+    {
         return handle_set_command(editor, ex.args);
     }
     let mut last = ok_silent();
@@ -27,13 +30,17 @@ pub(super) fn set(editor: &mut Editor, ex: &Ex) -> CommandResult {
 }
 
 /// `:unset pullbase [path=...]`: forget a pull base.
+/// `:unset inlay_hints lang=...`: drop per-language inlay hint overrides.
 pub(super) fn unset(editor: &mut Editor, ex: &Ex) -> CommandResult {
     match ex.args.split_once(' ') {
         Some(("pullbase", path)) if path.trim_start().starts_with("path=") => {
             handle_set_command(editor, &format!("pullbase= {}", path.trim_start()))
         }
+        Some(("inlay_hints" | "inlayhints", lang)) if lang.trim_start().starts_with("lang=") => {
+            handle_set_command(editor, &format!("inlay_hints& {}", lang.trim_start()))
+        }
         _ if ex.args == "pullbase" => handle_set_command(editor, "pullbase="),
-        _ => err("Usage: :unset pullbase [path=DIR]"),
+        _ => err("Usage: :unset pullbase [path=DIR] | :unset inlay_hints lang=LANG"),
     }
 }
 
@@ -167,15 +174,12 @@ pub(super) fn marks(editor: &mut Editor, ex: &Ex) -> CommandResult {
     ok(format!("mark  line   col  file\n{}", lines.join("\n")))
 }
 
-/// `:h[elp] keybindings` points at the compatibility guide; ovim has no
-/// other help pages.
-pub(super) fn help(_editor: &mut Editor, ex: &Ex) -> CommandResult {
-    match ex.args {
-        "keybindings" | "keys" => {
-            ok("Keybinding compatibility guide: architecture/knowledge/keybinding-compat.md")
-        }
-        "" => err("E149: Sorry, no help for ovim; try :help keybindings"),
-        topic => err(format!("E149: Sorry, no help for {topic}")),
+/// `:h[elp] [topic]`: the help index, a documentation page, or the place an
+/// option, command or key is explained.
+pub(super) fn help(editor: &mut Editor, ex: &Ex) -> CommandResult {
+    match editor.open_help(ex.args) {
+        Ok(()) => ok_silent(),
+        Err(message) => err(message),
     }
 }
 

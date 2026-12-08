@@ -264,7 +264,7 @@ named headless session descriptor contains its API bearer capability.
 
 ### Diff review base
 
-Set the default branch for `:GitDiff` and `<Space>gd` with
+Set the default branch for `:GitDiff`, `<Space>gd` and the gutter's git signs with
 `:set pullbase=develop` (or `origin/develop` for a remote-tracking branch).
 `:set pullbase?` shows the setting. Clear it with `:unset pullbase`,
 `:set pullbase=`, `:set pullbase&`, or `:set nopullbase` to restore automatic
@@ -306,12 +306,31 @@ the override. In Ex commands, `path=` consumes the rest of the line, so paths
 with spaces need no quotes. Clearing a path override preserves the global
 setting and all other overrides; clearing the global setting preserves overrides.
 
-The `+`/`-` line-change gutter normally shows uncommitted changes against `HEAD`.
-When a global or matching path-specific `pullbase` is configured, it shows
-changes since that branch's merge-base with `HEAD`, like the branch review.
-Setting or clearing an override refreshes signs in open buffers. `<Space>gd`
-and `:GitDiff` continue to default to the repository's default branch when no
-override applies.
+### Git signs
+
+The gutter marks lines added (`+`), changed (`~`) and removed (`-`). By default
+they show everything your branch changed since it left its pull base,
+committed or not: the same comparison as `<Space>gd`. The base is the matching
+path-specific `pullbase`, else the global `pullbase`, else the repository's
+default branch (`origin/main`, `main`, ...), and the signs compare the file with
+that branch's merge-base with `HEAD`. On the default branch itself, or in a
+repository without one, that is `HEAD`, so only uncommitted changes show.
+
+To see only uncommitted changes everywhere, as most editors do:
+
+```vim
+:set signbase=head      " uncommitted changes against HEAD
+:set signbase=pullbase  " changes since the pull base (default)
+:set signbase?          " show the current setting
+```
+
+```lua
+vim.opt.signbase = "head"
+```
+
+Changing `signbase` or `pullbase` refreshes the signs of every open buffer. The
+added/changed/removed counts in the status line and `]c` / `[c` follow the same
+comparison. Staging (`<Space>gs`) always works on uncommitted changes.
 
 `:blame` separately toggles line-author annotations. In the terminal editor,
 hover over an annotation to see its commit, author, date, and message without

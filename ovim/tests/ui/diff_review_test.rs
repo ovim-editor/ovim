@@ -1298,20 +1298,27 @@ fn pullbase_path_matching_uses_repo_root_and_closest_directory() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn pullbase_controls_gutter_signs_but_keeps_head_as_the_unset_default() {
+async fn gutter_signs_follow_the_pull_base_unless_signbase_is_head() {
     use ovim_core::commands::execute_command;
     use ovim_core::git::GitStatus;
     let fixture = Fixture::new();
+    // `feature` committed an edit to a.txt on top of `main`; nothing is
+    // uncommitted. The signs show the committed edit, like the review does.
     let mut test = open_editor_on(&fixture, "a.txt");
-    assert_eq!(test.editor.buffer().git_status().change_counts(), (0, 0, 0));
-    // The review still defaults to main, even though the gutter defaults to HEAD.
+    let changes = test.editor.buffer().git_status().change_counts();
+    assert_ne!(changes, (0, 0, 0), "signs default to the pull base");
     execute_command(&mut test.editor, "GitDiff");
     assert_eq!(test.editor.diff_review().unwrap().base().name, "main");
     test.editor.close_diff_review();
-    execute_command(&mut test.editor, "set pullbase=main");
+
+    execute_command(&mut test.editor, "set signbase=head");
     test.settle_git();
-    let changes = test.editor.buffer().git_status().change_counts();
-    assert_ne!(changes, (0, 0, 0));
+    assert_eq!(test.editor.buffer().git_status().change_counts(), (0, 0, 0));
+    execute_command(&mut test.editor, "set signbase=pullbase");
+    test.settle_git();
+    assert_eq!(test.editor.buffer().git_status().change_counts(), changes);
+
+    // A pull base override decides what "the pull base" is.
     let path = fixture.root.display();
     execute_command(
         &mut test.editor,
@@ -1322,15 +1329,18 @@ async fn pullbase_controls_gutter_signs_but_keeps_head_as_the_unset_default() {
     execute_command(&mut test.editor, &format!("unset pullbase path={path}"));
     test.settle_git();
     assert_eq!(test.editor.buffer().git_status().change_counts(), changes);
+    execute_command(&mut test.editor, "set pullbase=main");
+    test.settle_git();
+    assert_eq!(test.editor.buffer().git_status().change_counts(), changes);
 
-    // An editor configured before opening a file computes signs against the pull base.
+    // An editor configured before opening a file computes signs against HEAD.
     let mut other = ovim_core::editor::Editor::new();
-    execute_command(&mut other, "set pullbase=main");
+    execute_command(&mut other, "set signbase=head");
     other.open_file(Path::new(&fixture.path("a.txt"))).unwrap();
     helpers::settle_git_refresh(&mut other);
-    assert_eq!(other.buffer().git_status().change_counts(), changes);
+    assert_eq!(other.buffer().git_status().change_counts(), (0, 0, 0));
 
-    // Background save refresh uses the override, and a later unset invalidates it.
+    // Background save refresh uses the base, and a later change invalidates it.
     test.editor.spawn_git_refresh(&fixture.path("a.txt"), false);
     let mut refreshed = false;
     for _ in 0..100 {
@@ -1343,7 +1353,7 @@ async fn pullbase_controls_gutter_signs_but_keeps_head_as_the_unset_default() {
     assert!(refreshed, "background gutter refresh must complete");
     assert_eq!(test.editor.buffer().git_status().change_counts(), changes);
     test.editor.spawn_git_refresh(&fixture.path("a.txt"), false);
-    execute_command(&mut test.editor, "unset pullbase");
+    execute_command(&mut test.editor, "set signbase=head");
     test.settle_git();
     assert_eq!(test.editor.buffer().git_status().change_counts(), (0, 0, 0));
 
@@ -1369,8 +1379,12 @@ fn pullbase_gutter_uses_merge_base_not_unrelated_changes_on_target() {
     let mut checkout = git2::build::CheckoutBuilder::new();
     checkout.force();
     repo.checkout_head(Some(&mut checkout)).unwrap();
-    let signs =
-        GitStatus::from_file_with_pullbase(fixture.root.join("a.txt"), Some("main")).unwrap();
+    let signs = GitStatus::from_file_against(
+        fixture.root.join("a.txt"),
+        ovim_core::git::SignBase::PullBase,
+        Some("main"),
+    )
+    .unwrap();
     assert_eq!(
         signs.get_line_status(0),
         None,

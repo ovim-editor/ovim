@@ -38,9 +38,11 @@ pub fn try_handle(editor: &mut Editor, key_event: KeyEvent) -> Result<bool> {
             Ok(true)
         }
 
-        // K - debug evaluate (when stopped) or LSP hover
+        // K - follow a help topic, debug evaluate (when stopped) or LSP hover
         KeyCode::Char('K') => {
-            if editor.is_debug_stopped() {
+            if editor.is_help_buffer() {
+                editor.follow_help_topic_at_cursor();
+            } else if editor.is_debug_stopped() {
                 // Evaluate the expression under the cursor via DAP (`user.name`
                 // when on `name`) and show it, with its children, in the hover popup.
                 match editor.debug_expression_at_cursor() {

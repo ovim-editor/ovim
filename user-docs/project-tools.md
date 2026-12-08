@@ -131,11 +131,14 @@ choice: rust-analyzer adds types and chaining hints, Hyperion adds Java and
 Kotlin parameter names and `var` types.
 
 ```vim
-:set noinlay_hints         " hide them (:set inlay_hints brings them back)
-:set inlay_hints!          " toggle
+:set noinlay_hints               " hide them (:set inlay_hints brings them back)
+:set inlay_hints!                " toggle
+:set noinlay_hints lang=python   " hide them in Python files only
 ```
 
-To keep them off, put `vim.opt.inlay_hints = false` in `init.lua`.
+To keep them off, put `vim.opt.inlay_hints = false` in `init.lua`, or
+`vim.opt.inlay_hints = { python = false }` for one language. See
+[Inlay Hints](options.md#inlay-hints) for every form.
 
 ## Signature help and folding
 

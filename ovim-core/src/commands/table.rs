@@ -320,7 +320,7 @@ pub(crate) static COMMANDS: &[ExCommand] = &[
     ex(&["noh[lsearch]"], options::nohlsearch),
     ex(&["reg[isters]", "di[splay]"], options::registers).args(A::Text),
     ex(&["marks"], options::marks).args(A::Text),
-    ex(&["h[elp]"], options::help).args(A::Text),
+    ex(&["h[elp]"], options::help).args(A::Text).anywhere(),
     ex(&["blame"], options::blame),
     ex(&["lua"], options::lua).args(A::Rest),
     ex(&["luaf[ile]"], options::luafile).args(A::File),
