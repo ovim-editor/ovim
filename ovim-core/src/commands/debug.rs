@@ -30,6 +30,16 @@ pub(super) fn debug(editor: &mut Editor, ex: &Ex) -> CommandResult {
     if !same_as.is_empty() {
         return super::run_line(editor, same_as);
     }
+    // These handlers also serve `:DebugTrace`, `:DebugRuntimeInfo` and
+    // `:DebugReload`, so they receive only the words after the subcommand.
+    let (name, rest) = split_subcommand(ex.args);
+    let sub = Ex { args: rest, ..*ex };
+    match name {
+        "trace" => return trace(editor, &sub),
+        "runtime" | "runtimeinfo" => return runtime_info(editor, &sub),
+        "reload" | "hcr" => return reload(editor, &sub),
+        _ => {}
+    }
     match ex.args {
         "breakpoint" | "bp" => {
             editor.toggle_breakpoint();
@@ -45,8 +55,6 @@ pub(super) fn debug(editor: &mut Editor, ex: &Ex) -> CommandResult {
         "stepout" | "so" => step(editor, PendingDebugAction::StepOut, "Step out"),
         "back" | "stepback" => step_back(editor, ex),
         "rcontinue" | "reversecontinue" => reverse_continue(editor, ex),
-        "trace" => trace(editor, ex),
-        "runtime" | "runtimeinfo" => runtime_info(editor, ex),
         "pause" => pause(editor, ex),
         "until" | "runtocursor" => run_to_cursor(editor, ex),
         "stepintarget" | "smartstep" => step_in_target(editor, ex),
@@ -54,7 +62,6 @@ pub(super) fn debug(editor: &mut Editor, ex: &Ex) -> CommandResult {
         "watchpoint" | "wp" => watchpoint(editor, ex),
         "wpcursor" => watchpoint_cursor(editor, ex),
         "drop" | "dropframe" | "restartframe" => restart_frame(editor, ex),
-        "reload" | "hcr" => reload(editor, ex),
         "stop" if editor.launch_stop() => ok("Stopping"),
         "stop" => ok_silent(),
         "" => ok(DEBUG_USAGE),
@@ -67,16 +74,6 @@ pub(super) fn debug(editor: &mut Editor, ex: &Ex) -> CommandResult {
             let rest = other.split_once(' ').map(|(_, r)| r).unwrap_or("");
             let sub = Ex { args: rest, ..*ex };
             watchpoint(editor, &sub)
-        }
-        other if other.starts_with("trace ") => {
-            let rest = other.split_once(' ').map(|(_, r)| r).unwrap_or("");
-            let sub = Ex { args: rest, ..*ex };
-            trace(editor, &sub)
-        }
-        other if other.starts_with("runtime ") || other.starts_with("runtimeinfo ") => {
-            let rest = other.split_once(' ').map(|(_, r)| r).unwrap_or("");
-            let sub = Ex { args: rest, ..*ex };
-            runtime_info(editor, &sub)
         }
         other => match other.strip_prefix("start ") {
             // :debug start <adapter> [args...] — the F5 flow, custom adapter.
@@ -93,6 +90,15 @@ pub(super) fn debug(editor: &mut Editor, ex: &Ex) -> CommandResult {
                 DEBUG_USAGE.replace("Usage: :debug [start [cmd]|", "Usage: :debug [start|")
             )),
         },
+    }
+}
+
+/// `runtime shop.` as (`runtime`, `shop.`). A subcommand given alone has
+/// no arguments.
+fn split_subcommand(args: &str) -> (&str, &str) {
+    match args.split_once(char::is_whitespace) {
+        Some((name, rest)) => (name, rest.trim()),
+        None => (args, ""),
     }
 }
 
@@ -733,5 +739,32 @@ mod tests {
             execute_command(&mut editor, "DebugWatchpoint list"),
             CommandResult::Success(_)
         ));
+    }
+
+    #[test]
+    fn a_debug_subcommand_given_alone_has_no_arguments() {
+        use super::split_subcommand;
+
+        assert_eq!(split_subcommand("trace"), ("trace", ""));
+        assert_eq!(split_subcommand("runtime"), ("runtime", ""));
+        assert_eq!(split_subcommand("runtime  shop."), ("runtime", "shop."));
+        assert_eq!(split_subcommand("trace goto 3"), ("trace", "goto 3"));
+    }
+
+    #[test]
+    fn debug_trace_runtime_and_reload_reach_their_handlers() {
+        let mut editor = Editor::with_content("int x = 1;\n");
+
+        for command in [
+            "debug trace",
+            "debug runtime",
+            "debug reload",
+            "debug trace list",
+        ] {
+            expect_error(
+                execute_command(&mut editor, command),
+                "No active debug session",
+            );
+        }
     }
 }

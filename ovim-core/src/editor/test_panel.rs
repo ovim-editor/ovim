@@ -413,6 +413,19 @@ impl Editor {
     }
 }
 
+/// Where the server says the test is declared: its `uri` and 0-based `line`.
+fn declared_test_location(
+    item: &serde_json::Map<String, serde_json::Value>,
+) -> Option<TestSourceLocation> {
+    let path = item.get("uri")?.as_str()?.strip_prefix("file://")?;
+    let line = item.get("line")?.as_u64()?;
+    Some(TestSourceLocation {
+        path: PathBuf::from(path),
+        line: usize::try_from(line).ok()? + 1,
+        column: None,
+    })
+}
+
 struct StructuredTestResult {
     success: bool,
     summary: Option<String>,
@@ -453,10 +466,12 @@ fn parse_structured_test_envelope(
             let Some(item_obj) = item.as_object() else {
                 continue;
             };
-            let method = item_obj
-                .get("displayName")
-                .or_else(|| item_obj.get("methodName"))
-                .and_then(|v| v.as_str())
+            // hyperion-lsp sends `"displayName": null` for a test without
+            // `@DisplayName`, so each key counts only when it holds a name.
+            let method = ["displayName", "methodName"]
+                .into_iter()
+                .filter_map(|key| item_obj.get(key)?.as_str())
+                .find(|name| !name.is_empty())
                 .unwrap_or("test");
             let item_class = item_obj
                 .get("className")
@@ -513,7 +528,14 @@ fn parse_structured_test_envelope(
                         (None, Some(msg)) => msg.to_string(),
                         (None, None) => "Test failed".to_string(),
                     };
-                    lines.push(format!("  {combined_message}"));
+                    // The panel is narrow, so the row drops the package of
+                    // the exception: `AssertionFailedError: expected: <1>`.
+                    let short_class =
+                        failure_class.map(|cls| cls.rsplit('.').next().unwrap_or(cls));
+                    lines.push(match (short_class, failure_message) {
+                        (Some(cls), Some(msg)) => format!("  {cls}: {msg}"),
+                        _ => format!("  {combined_message}"),
+                    });
 
                     let mut frames = Vec::new();
                     if let Some(stack) = item_obj.get("stackTrace").and_then(|v| v.as_array()) {
@@ -528,13 +550,17 @@ fn parse_structured_test_envelope(
                             }
                         }
                     }
-                    let location = frames.first().cloned().or_else(|| {
-                        source_file.map(|p| TestSourceLocation {
-                            path: resolve_test_path(cwd, p),
-                            line: 1,
-                            column: None,
-                        })
-                    });
+                    let location = frames
+                        .first()
+                        .cloned()
+                        .or_else(|| declared_test_location(item_obj))
+                        .or_else(|| {
+                            source_file.map(|p| TestSourceLocation {
+                                path: resolve_test_path(cwd, p),
+                                line: 1,
+                                column: None,
+                            })
+                        });
                     let test_name = if item_class.is_empty() {
                         method.to_string()
                     } else {
@@ -1095,5 +1121,81 @@ mod tests {
         assert_eq!(run.status, TestRunStatus::Passed);
         assert_eq!(run.summary.as_deref(), Some("1 passed, 1 skipped"));
         assert!(run.failures.is_empty());
+    }
+
+    #[test]
+    fn structured_test_rows_show_the_method_name_when_display_name_is_null() {
+        let envelope = serde_json::json!({
+            "total": 2,
+            "passed": 1,
+            "failed": 1,
+            "tests": [
+                {
+                    "className": "shop.PricingEngineTest",
+                    "methodName": "appliesTenPercentDiscount",
+                    "displayName": null,
+                    "status": "passed",
+                    "durationMs": 2
+                },
+                {
+                    "className": "shop.PricingEngineTest",
+                    "methodName": "formatsUsdCorrectly",
+                    "displayName": "formats USD",
+                    "status": "failed",
+                    "durationMs": 0
+                }
+            ]
+        });
+        let parsed = parse_structured_test_envelope(&envelope, Path::new("/workspace"), None)
+            .expect("envelope with a tests array");
+        assert_eq!(parsed.lines[0], "✓ appliesTenPercentDiscount (2ms)");
+        assert_eq!(parsed.lines[1], "✗ formats USD (0ms)");
+        assert_eq!(parsed.lines[2], "  Test failed");
+    }
+
+    #[test]
+    fn structured_failure_row_drops_the_exception_package() {
+        let envelope = serde_json::json!({
+            "tests": [{
+                "methodName": "appliesTenPercentDiscount",
+                "status": "failed",
+                "failureClass": "org.opentest4j.AssertionFailedError",
+                "failureMessage": "expected: <9000> but was: <0>"
+            }]
+        });
+        let parsed = parse_structured_test_envelope(&envelope, Path::new("/workspace"), None)
+            .expect("envelope with a tests array");
+        assert_eq!(
+            parsed.lines[1],
+            "  AssertionFailedError: expected: <9000> but was: <0>"
+        );
+        assert_eq!(
+            parsed.failures[0].message,
+            "org.opentest4j.AssertionFailedError: expected: <9000> but was: <0>"
+        );
+    }
+
+    #[test]
+    fn structured_failure_without_a_stack_trace_points_at_the_test() {
+        let envelope = serde_json::json!({
+            "tests": [{
+                "methodName": "appliesTenPercentDiscount",
+                "status": "failed",
+                "failureMessage": "expected: <9000> but was: <0>",
+                "uri": "file:///workspace/src/test/java/shop/PricingTest.java",
+                "line": 8
+            }]
+        });
+        let saved_file = Path::new("/workspace/src/main/java/shop/Pricing.java");
+        let parsed =
+            parse_structured_test_envelope(&envelope, Path::new("/workspace"), Some(saved_file))
+                .expect("envelope with a tests array");
+
+        let location = parsed.failures[0].location.as_ref().expect("a location");
+        assert_eq!(
+            location.path,
+            Path::new("/workspace/src/test/java/shop/PricingTest.java")
+        );
+        assert_eq!(location.line, 9);
     }
 }

@@ -1526,7 +1526,12 @@ mod tests {
         use crate::editor::decoration::DecorationSource;
 
         let dir = tempfile::tempdir().expect("tempdir");
-        let file = dir.path().join("Calc.java");
+        // The buffer stores the resolved path (`/private/var/...` on macOS).
+        let file = dir
+            .path()
+            .canonicalize()
+            .expect("tempdir path")
+            .join("Calc.java");
         std::fs::write(
             &file,
             "class Calc {\n    int compute(int x) {\n        int y = x + 1;\n        int sum = x + y;\n        return sum;\n    }\n}\n",
@@ -1619,6 +1624,91 @@ mod tests {
             .decorations
             .iter_all()
             .any(|(_, d)| d.source == DecorationSource::DebugValue));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn inline_debug_values_stay_inside_the_paused_method() {
+        use crate::editor::decoration::{DecorationPlacement, DecorationSource};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        // The buffer stores the resolved path (`/private/var/...` on macOS).
+        let file = dir
+            .path()
+            .canonicalize()
+            .expect("tempdir path")
+            .join("PricingEngine.java");
+        std::fs::write(
+            &file,
+            concat!(
+                "class PricingEngine {\n",
+                "    static int netPrice(int unitCents, int qty) {\n",
+                "        int subtotal = unitCents * qty;\n",
+                "        return subtotal;\n",
+                "    }\n",
+                "\n",
+                "    public static void main(String[] args) {\n",
+                "        int qty = 4;\n",
+                "        for (int round = 1; round <= 3; round++) {\n",
+                "            int total = netPrice(2500, qty);\n",
+                "        }\n",
+                "    }\n",
+                "}\n",
+            ),
+        )
+        .expect("write java file");
+
+        let mut editor = Editor::new();
+        editor.open_file(&file).expect("open file");
+        {
+            let state = &mut editor.dap_manager.state;
+            state.session_active = true;
+            state.is_running = false;
+            state.stopped_thread = Some(1);
+            state.execution_file = Some(file.clone());
+            state.execution_line = Some(10); // `int total = netPrice(2500, qty);`
+            state.scopes = vec![DapScope {
+                name: "Locals".to_string(),
+                variables_reference: 11,
+                expensive: false,
+            }];
+            state.variables.insert(
+                11,
+                vec![
+                    DapVariable {
+                        name: "qty".to_string(),
+                        value: "4".to_string(),
+                        type_: Some("int".to_string()),
+                        variables_reference: 0,
+                    },
+                    DapVariable {
+                        name: "round".to_string(),
+                        value: "1".to_string(),
+                        type_: Some("int".to_string()),
+                        variables_reference: 0,
+                    },
+                ],
+            );
+        }
+
+        editor.refresh_debug_inline_values();
+        let rope = editor.buffer().rope().clone();
+        let mut lines_with_values: Vec<usize> = editor
+            .decorations
+            .iter_all()
+            .filter(|(_, d)| d.source == DecorationSource::DebugValue)
+            .map(|(_, d)| match d.placement {
+                DecorationPlacement::EndOfLine { char_offset } => {
+                    rope.char_to_line(char_offset) + 1
+                }
+                _ => panic!("inline debug values sit at the end of a line"),
+            })
+            .collect();
+        lines_with_values.sort_unstable();
+        assert_eq!(
+            lines_with_values,
+            vec![8, 9, 10],
+            "`qty` in netPrice (lines 2 and 3) belongs to another frame"
+        );
     }
 
     #[test]

@@ -147,7 +147,12 @@ fn latest_run_lines(latest: &TestRun) -> Vec<Line<'_>> {
                 .map(|column| format!(":{column}"))
                 .unwrap_or_default();
             lines.push(Line::from(Span::styled(
-                format!(" {}:{}{}", location.path.display(), location.line, column),
+                format!(
+                    " {}:{}{}",
+                    path_inside(&location.path, &latest.cwd).display(),
+                    location.line,
+                    column
+                ),
                 Style::default()
                     .fg(colors::FAIL)
                     .add_modifier(Modifier::BOLD),
@@ -155,7 +160,7 @@ fn latest_run_lines(latest: &TestRun) -> Vec<Line<'_>> {
         }
         if !failure.message.is_empty() {
             lines.push(Line::from(Span::styled(
-                format!(" {}", failure.message),
+                format!(" {}", without_exception_package(&failure.message)),
                 Style::default().fg(colors::TEXT),
             )));
         }
@@ -167,6 +172,27 @@ fn latest_run_lines(latest: &TestRun) -> Vec<Line<'_>> {
     }
 
     lines
+}
+
+/// `path` relative to the directory the run started in. The panel is narrow,
+/// so a path inside the project is shown without the project's own path.
+fn path_inside<'a>(path: &'a std::path::Path, cwd: &std::path::Path) -> &'a std::path::Path {
+    path.strip_prefix(cwd).unwrap_or(path)
+}
+
+/// `org.opentest4j.AssertionFailedError: expected 1` without the package of
+/// the exception. A message that does not start with a qualified class name
+/// is returned as it is.
+fn without_exception_package(message: &str) -> &str {
+    let class = message.split(": ").next().unwrap_or(message);
+    let is_qualified_name = class.contains('.')
+        && class
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '$'));
+    match class.rfind('.') {
+        Some(dot) if is_qualified_name && dot + 1 < class.len() => &message[dot + 1..],
+        _ => message,
+    }
 }
 
 /// Output lines the panel keeps in view for the latest run, however long the
@@ -366,5 +392,38 @@ mod tests {
         );
         assert_eq!(text(&output_line("ab\tc")), "ab  c");
         assert_eq!(text(&output_line("plain")), "plain");
+    }
+
+    #[test]
+    fn failure_header_shows_a_project_relative_path_and_a_short_exception() {
+        use ovim_core::editor::{TestFailure, TestSourceLocation};
+
+        let mut failed = run("impacted", TestRunStatus::Failed, &[]);
+        failed.cwd = "/work/shop".into();
+        failed.failures = vec![TestFailure {
+            test_name: Some("shop.PricingTest.discount".to_string()),
+            message: "org.opentest4j.AssertionFailedError: expected: <9000> but was: <0>"
+                .to_string(),
+            location: Some(TestSourceLocation {
+                path: "/work/shop/src/test/java/shop/PricingTest.java".into(),
+                line: 11,
+                column: None,
+            }),
+            frames: Vec::new(),
+        }];
+
+        let lines: Vec<String> = latest_run_lines(&failed).iter().map(text).collect();
+
+        assert!(lines.contains(&" src/test/java/shop/PricingTest.java:11".to_string()));
+        assert!(lines.contains(&" AssertionFailedError: expected: <9000> but was: <0>".to_string()));
+    }
+
+    #[test]
+    fn a_message_without_a_qualified_class_name_is_shown_whole() {
+        assert_eq!(
+            without_exception_package("expected 1.5 but was: 2.5"),
+            "expected 1.5 but was: 2.5"
+        );
+        assert_eq!(without_exception_package("Test failed"), "Test failed");
     }
 }

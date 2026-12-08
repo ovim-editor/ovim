@@ -306,7 +306,10 @@ impl Editor {
                     let failed = value.get("failed").and_then(|v| v.as_u64()).unwrap_or(0);
 
                     if total > 0 {
-                        if !is_watch_impacted || failed > 0 {
+                        // A passing watch run stays out of the panel, unless
+                        // the panel is open: it would keep showing the
+                        // failure that this run just fixed.
+                        if !is_watch_impacted || failed > 0 || self.is_test_panel_open() {
                             self.record_structured_test_run(
                                 "impacted",
                                 "hyperion.runImpactedTests".to_string(),
@@ -375,8 +378,9 @@ impl Editor {
                             .get("callSitesCount")
                             .and_then(|v| v.as_u64())
                             .unwrap_or(0);
+                        let sites = if calls == 1 { "site" } else { "sites" };
                         self.set_status_message(format!(
-                            "Signature: {sig} ({calls} call site(s)) · :ChangeSignature rename=... return=... remove=0 reorder=1,0 add=Type:name"
+                            "Signature: {sig} · {calls} call {sites} · :ChangeSignature rename=... return=... remove=0 reorder=1,0 add=Type:name"
                         ));
                         return true;
                     }
@@ -385,10 +389,6 @@ impl Editor {
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false)
                     {
-                        let old_sig = value
-                            .get("oldSignature")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
                         let new_sig = value
                             .get("newSignature")
                             .and_then(|v| v.as_str())
@@ -397,8 +397,12 @@ impl Editor {
                             .get("callSitesUpdated")
                             .and_then(|v| v.as_u64())
                             .unwrap_or(0);
+                        // Only the new signature is shown, after the count:
+                        // the message has one line, and a long signature is
+                        // cut off at the right edge of the terminal.
+                        let sites = if calls == 1 { "site" } else { "sites" };
                         self.set_status_message(format!(
-                            "✓ Change Signature: {old_sig} → {new_sig} ({calls} call site(s) updated)"
+                            "✓ Signature changed, {calls} call {sites} updated: {new_sig}"
                         ));
                         return true;
                     }
@@ -654,4 +658,54 @@ pub(crate) fn parse_change_signature_args(raw: &str) -> Result<serde_json::Value
     }
     obj.insert("apply".to_string(), serde_json::json!(true));
     Ok(serde_json::Value::Object(obj))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::editor::test_panel::TestRunStatus;
+    use crate::editor::Editor;
+    use tokio::sync::oneshot;
+
+    fn watch_result(editor: &mut Editor, passed: u64, failed: u64) {
+        let status = if failed == 0 { "passed" } else { "failed" };
+        let (tx, rx) = oneshot::channel();
+        tx.send((
+            "hyperion.runImpactedTests:watch".to_string(),
+            Ok(serde_json::json!({
+                "total": passed + failed,
+                "passed": passed,
+                "failed": failed,
+                "elapsedMs": 80,
+                "tests": [{"methodName": "appliesDiscount", "status": status, "durationMs": 2}]
+            })),
+        ))
+        .expect("receiver is alive");
+        editor.launch.server_command = Some(rx);
+        assert!(editor.poll_server_command());
+    }
+
+    #[test]
+    fn passing_watch_run_replaces_the_failure_shown_in_the_test_panel() {
+        let mut editor = Editor::new();
+
+        watch_result(&mut editor, 1, 0);
+        assert!(
+            !editor.is_test_panel_open(),
+            "a passing save does not open the panel"
+        );
+
+        watch_result(&mut editor, 0, 1);
+        assert!(editor.is_test_panel_open());
+        assert_eq!(
+            editor.test_panel().latest().map(|run| run.status),
+            Some(TestRunStatus::Failed)
+        );
+
+        watch_result(&mut editor, 1, 0);
+        assert_eq!(
+            editor.test_panel().latest().map(|run| run.status),
+            Some(TestRunStatus::Passed),
+            "the panel shows the run that fixed the failure"
+        );
+    }
 }

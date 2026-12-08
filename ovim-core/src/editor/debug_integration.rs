@@ -1015,7 +1015,16 @@ impl Editor {
         let total_lines = rope.len_lines();
         let exec_line =
             (exec_line_1based.saturating_sub(1) as usize).min(total_lines.saturating_sub(1));
-        let start_line = exec_line.saturating_sub(80);
+        let scope_start = self
+            .enclosing_function_start_line(exec_line)
+            .or_else(|| {
+                let lines: Vec<String> = (exec_line.saturating_sub(80)..=exec_line)
+                    .map(|line_idx| rope.line(line_idx).to_string())
+                    .collect();
+                enclosing_block_start(&lines).map(|offset| exec_line.saturating_sub(80) + offset)
+            })
+            .unwrap_or(0);
+        let start_line = exec_line.saturating_sub(80).max(scope_start);
         let style = DecorationStyle::new(crate::color::Color::Gray).with_italic();
 
         let mut decorations = Vec::new();
@@ -1075,6 +1084,106 @@ impl Editor {
         self.decorations
             .replace_source(DecorationSource::DebugValue, decorations, &rope);
     }
+}
+
+impl Editor {
+    /// 0-based first line of the innermost function, method or constructor
+    /// in the outline that contains 0-based `line`.
+    fn enclosing_function_start_line(&self, line: usize) -> Option<usize> {
+        super::outline::enclosing_path(self.outline_symbols(), line)
+            .into_iter()
+            .rev()
+            .find(|symbol| matches!(symbol.kind.as_str(), "method" | "function" | "constructor"))
+            .map(|symbol| symbol.start_line.saturating_sub(1))
+    }
+}
+
+/// Index of the line that opens the function body around the last line of
+/// `lines`, found by matching braces upwards. Blocks of control statements
+/// (`for`, `if`, lambdas) are skipped, because they share the locals of the
+/// function around them. `None` when no opening brace is found, as in Python.
+fn enclosing_block_start(lines: &[String]) -> Option<usize> {
+    let mut closed_blocks = 0usize;
+    for (line_idx, line) in lines.iter().enumerate().rev().skip(1) {
+        for brace in code_braces(line).into_iter().rev() {
+            if brace == b'}' {
+                closed_blocks += 1;
+                continue;
+            }
+            if closed_blocks > 0 {
+                closed_blocks -= 1;
+                continue;
+            }
+            // An opening brace on a line of its own belongs to the header above.
+            let header_idx = if line.trim() == "{" {
+                lines[..line_idx]
+                    .iter()
+                    .rposition(|above| !above.trim().is_empty())
+                    .unwrap_or(line_idx)
+            } else {
+                line_idx
+            };
+            if !is_control_block_header(&lines[header_idx]) {
+                return Some(header_idx);
+            }
+        }
+    }
+    None
+}
+
+/// The `{` and `}` of `line` that are code: outside string literals and
+/// before a `//` comment.
+fn code_braces(line: &str) -> Vec<u8> {
+    let bytes = line.as_bytes();
+    let mut braces = Vec::new();
+    let mut in_string: Option<u8> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(quote) = in_string {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == quote {
+                in_string = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            in_string = Some(b);
+        } else if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            break;
+        } else if b == b'{' || b == b'}' {
+            braces.push(b);
+        }
+        i += 1;
+    }
+    braces
+}
+
+fn is_control_block_header(line: &str) -> bool {
+    let header = line.trim_start().trim_start_matches('}').trim_start();
+    let first_word = header
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .next()
+        .unwrap_or("");
+    matches!(
+        first_word,
+        "for"
+            | "while"
+            | "if"
+            | "else"
+            | "do"
+            | "try"
+            | "catch"
+            | "finally"
+            | "switch"
+            | "synchronized"
+            | "match"
+            | "loop"
+            | "when"
+            | "unsafe"
+    ) || header.contains("->")
+        || header.contains("=>")
 }
 
 fn truncate_inline_debug_value(val: &str, max_chars: usize) -> String {

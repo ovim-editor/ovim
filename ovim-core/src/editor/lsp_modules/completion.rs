@@ -177,11 +177,18 @@ impl Editor {
         // Try to derive trigger_col from the textEdit ranges.
         // Use majority vote on range.start.character to handle multi-server
         // scenarios where different servers may have different ranges.
-        let start_char = text_edit_majority_start(items);
+        let line_idx = self.buffer().cursor().line();
+        let cursor_col = self.buffer().cursor_char_col();
+        let typed_from = |utf16_start: u32| {
+            let start = self.utf16_to_col(line_idx, utf16_start);
+            (start <= cursor_col).then(|| {
+                self.buffer()
+                    .line_index(line_idx)
+                    .slice_chars(start.0..cursor_col.0)
+            })
+        };
+        let start_char = text_edit_majority_start(items, typed_from);
         if let Some(utf16_start) = start_char {
-            let line_idx = self.buffer().cursor().line();
-            let cursor_col = self.buffer().cursor_char_col();
-
             // utf16_to_col returns char col — correct for delete_range
             let trigger_col = self.utf16_to_col(line_idx, utf16_start);
 
@@ -545,7 +552,16 @@ fn completion_trigger_context_from_line(text: &str, cursor_col: usize) -> (usize
 /// otherwise produced a non-deterministic trigger column across runs. On a tie
 /// we prefer the *lower* start column (the longer replacement range), which is
 /// what a single server's edits would do. (OV-00267)
-fn text_edit_majority_start(items: &[lsp_types::CompletionItem]) -> Option<u32> {
+///
+/// `typed_from(start)` is the text between `start` and the cursor. An item
+/// votes only when that text can match it. A postfix template such as
+/// `items.for` replaces the receiver as well, so its range starts at `items`
+/// while the word being typed is `fo`. Such a range must not become the
+/// prefix that every other item is filtered by.
+fn text_edit_majority_start(
+    items: &[lsp_types::CompletionItem],
+    typed_from: impl Fn(u32) -> Option<String>,
+) -> Option<u32> {
     use std::collections::BTreeMap;
 
     let mut counts: BTreeMap<u32, usize> = BTreeMap::new();
@@ -555,7 +571,11 @@ fn text_edit_majority_start(items: &[lsp_types::CompletionItem]) -> Option<u32> 
             Some(lsp_types::CompletionTextEdit::InsertAndReplace(ir)) => ir.insert.start.character,
             None => continue,
         };
-        *counts.entry(start).or_default() += 1;
+        let filter_text = item.filter_text.as_deref().unwrap_or(&item.label);
+        if typed_from(start).is_some_and(|typed| is_subsequence_ignoring_case(&typed, filter_text))
+        {
+            *counts.entry(start).or_default() += 1;
+        }
     }
 
     counts
@@ -565,6 +585,15 @@ fn text_edit_majority_start(items: &[lsp_types::CompletionItem]) -> Option<u32> 
             count_a.cmp(count_b).then_with(|| start_b.cmp(start_a))
         })
         .map(|(start, _)| start)
+}
+
+/// Whether the characters of `typed` appear in `candidate` in order.
+fn is_subsequence_ignoring_case(typed: &str, candidate: &str) -> bool {
+    let mut candidate = candidate.chars().flat_map(char::to_lowercase);
+    typed
+        .chars()
+        .flat_map(char::to_lowercase)
+        .all(|c| candidate.any(|other| other == c))
 }
 
 #[cfg(test)]
@@ -653,6 +682,32 @@ mod tests {
         }
     }
 
+    fn nothing_typed(_start: u32) -> Option<String> {
+        Some(String::new())
+    }
+
+    #[test]
+    fn majority_start_ignores_a_range_that_also_replaces_the_receiver() {
+        // `String label = PricingEngine.fo|`: two postfix templates replace
+        // `PricingEngine.fo` from column 15, the method completes `fo`.
+        let line = "String label = PricingEngine.fo";
+        let mut for_each = item_with_text_edit("for - iterate over collection", 15, 31);
+        for_each.filter_text = Some("for".to_string());
+        let mut for_index = item_with_text_edit("fori - iterate with index", 15, 31);
+        for_index.filter_text = Some("fori".to_string());
+        let method = lsp_types::CompletionItem {
+            label: "formatUsd".to_string(),
+            ..Default::default()
+        };
+        let items = vec![method, for_each, for_index];
+        let typed_from = |start: u32| line.get(start as usize..).map(str::to_string);
+        assert_eq!(
+            text_edit_majority_start(&items, typed_from),
+            None,
+            "the menu falls back to the word under the cursor, `fo`"
+        );
+    }
+
     #[test]
     fn majority_start_single_server() {
         let items = vec![
@@ -660,7 +715,7 @@ mod tests {
             item_with_text_edit("bg-black", 11, 16),
             item_with_text_edit("bg-red-500", 11, 16),
         ];
-        assert_eq!(text_edit_majority_start(&items), Some(11));
+        assert_eq!(text_edit_majority_start(&items, nothing_typed), Some(11));
     }
 
     #[test]
@@ -672,7 +727,7 @@ mod tests {
             item_with_text_edit("bg-red-500", 11, 16),
             item_with_text_edit("white", 14, 16),
         ];
-        assert_eq!(text_edit_majority_start(&items), Some(11));
+        assert_eq!(text_edit_majority_start(&items, nothing_typed), Some(11));
     }
 
     #[test]
@@ -686,10 +741,10 @@ mod tests {
             item_with_text_edit("gamma", 11, 16),
             item_with_text_edit("delta", 8, 16),
         ];
-        assert_eq!(text_edit_majority_start(&items), Some(8));
+        assert_eq!(text_edit_majority_start(&items, nothing_typed), Some(8));
         // Reversed input order — same answer.
         let items_rev: Vec<_> = items.into_iter().rev().collect();
-        assert_eq!(text_edit_majority_start(&items_rev), Some(8));
+        assert_eq!(text_edit_majority_start(&items_rev, nothing_typed), Some(8));
     }
 
     #[test]
@@ -698,11 +753,11 @@ mod tests {
             label: "foo".to_string(),
             ..Default::default()
         }];
-        assert_eq!(text_edit_majority_start(&items), None);
+        assert_eq!(text_edit_majority_start(&items, nothing_typed), None);
     }
 
     #[test]
     fn majority_start_empty() {
-        assert_eq!(text_edit_majority_start(&[]), None);
+        assert_eq!(text_edit_majority_start(&[], nothing_typed), None);
     }
 }
