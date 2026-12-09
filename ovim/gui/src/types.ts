@@ -339,6 +339,13 @@ export interface GuiCodeExplanation {
 }
 
 export interface GuiTestPanel {
+    /** Test watch is on: impacted tests run on save. */
+    watch: boolean;
+    /** The latest run. Absent before the first test run. */
+    run?: GuiTestRun;
+}
+
+export interface GuiTestRun {
     scope: string;
     command: string;
     directory: string;

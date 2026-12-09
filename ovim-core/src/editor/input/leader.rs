@@ -351,6 +351,11 @@ fn handle_leader_sequence(editor: &mut Editor, keys: &[char], next_key: char) ->
             editor.toggle_test_panel();
             editor.reset_input_state();
         }
+        (&['t'], 'w') => {
+            // <Space>tw - Toggle test watch (run impacted tests on save)
+            editor.toggle_test_watch();
+            editor.reset_input_state();
+        }
         (&['t'], 'o') => {
             // <Space>to - Open raw test/make output in a scratch buffer
             editor.open_test_output_buffer();

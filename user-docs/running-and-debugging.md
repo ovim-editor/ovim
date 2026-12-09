@@ -107,6 +107,10 @@ JUnit/Gradle internals, a pass/fail summary. Failing frames in your code go to
 the quickfix list (`:cfirst`, `:cn`). `Space t l` (`:TestLast`) repeats the last test
 in the same mode (run or debug).
 
+The panel's header has two buttons. **Watch** (`Space t w`, `:TestWatch`)
+turns test watch on or off: with watch on, each save runs the impacted tests.
+**✕** (`Space t t`) closes the panel. `Escape` does not close it.
+
 ## The run console
 
 A panel at the bottom of the editor (a "Run" tab in the GUI) keeps the output
@@ -237,7 +241,7 @@ adapter process is stopped.
 ```vim
 :set nodebug_auto_reload   " don't hot-swap saved files into a running session
 :set nodebug_inline_values " don't show variable values at the end of lines while paused
-:set test_watch            " run impacted tests on every save (same as :TestWatch)
+:set test_watch            " run impacted tests on every save (same as :TestWatch, Space t w)
 ```
 
 `debug_auto_reload` (on by default) redefines the classes of a saved file in

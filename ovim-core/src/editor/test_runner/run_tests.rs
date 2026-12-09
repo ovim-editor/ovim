@@ -254,17 +254,27 @@ async fn a_test_run_keeps_console_history_without_opening_a_duplicate_pane() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn escape_during_a_test_hides_output_without_stopping_or_reopening_it() {
+async fn closing_the_panel_during_a_test_hides_output_without_stopping_or_reopening_it() {
     let (_dir, cwd) = scratch();
     let mut editor = Editor::with_content("");
     run_test(&mut editor, "nearest", "sleep 0.1; echo finished", cwd);
     assert!(editor.is_test_panel_open());
     assert!(!editor.run_console().open);
-    crate::editor::InputHandler::handle_key_event(
-        &mut editor,
-        crate::KeyEvent::new(crate::KeyCode::Esc, crate::Modifiers::NONE),
-    )
-    .unwrap();
+    let press = |editor: &mut Editor, code| {
+        crate::editor::InputHandler::handle_key_event(
+            editor,
+            crate::KeyEvent::new(code, crate::Modifiers::NONE),
+        )
+        .unwrap();
+    };
+    press(&mut editor, crate::KeyCode::Esc);
+    assert!(
+        editor.is_test_panel_open(),
+        "Escape is part of ordinary editing and leaves the panel open"
+    );
+    for key in " tt".chars() {
+        press(&mut editor, crate::KeyCode::Char(key));
+    }
     assert!(!editor.is_test_panel_open());
     drive(&mut editor, "the dismissed test to finish", test_finished).await;
     assert_eq!(latest_status(&editor), Some(TestRunStatus::Passed));

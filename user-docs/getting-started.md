@@ -224,16 +224,23 @@ vim-test style bindings, prefixed with `Space t` in normal mode:
 | `Space t D` | `:TestDebugFile` | the file's tests under the debugger (Java / Kotlin) |
 | `Space t l` | `:TestLast` | the previous test command again (same mode: run or debug) |
 | `Space t v` | `:TestVisit` | nothing — jumps back to the last-tested spot |
-| `Space t t` | `:TestPanel` | nothing — toggles the test panel |
+| `Space t t` | `:TestPanel` | nothing — opens or closes the test panel |
+| `Space t w` | `:TestWatch` | nothing — turns test watch on or off |
 | `Space t o` | `:TestOutput` | nothing — opens the raw log in a buffer |
 
 Running a test opens the **test panel** on the right side of the editor:
 output streams in live, the header shows a spinner while the run is in
 flight, then flips to a pass/fail verdict with a parsed summary
 ("12 passed, 1 failed") and duration. The panel keeps a short history of
-recent runs. Close it with `Escape` or toggle it with `Space t t`; open it
-before any run to see the keybinding cheat sheet. Closing the panel does not
-stop a test that is still running.
+recent runs. Close it with `Space t t` or the **✕** button in its header; open
+it before any run to see the keybinding cheat sheet. `Escape` leaves the panel
+open, so it stays in view while you edit. Closing the panel does not stop a
+test that is still running.
+
+The **Watch** button in the header (`Space t w`, `:TestWatch`) turns test
+watch on or off. With watch on, every save runs the tests the change affects.
+Watch needs a language server that can find those tests: Hyperion does, for
+Java and Kotlin.
 
 Commands run in the background in the file's own project root (nearest
 `Cargo.toml`, `package.json`, `go.mod`, or pytest marker — resolved per

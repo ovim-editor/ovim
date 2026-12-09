@@ -83,6 +83,10 @@ pub struct RenderCache {
     /// Latest test panel geometry and active separator drag (column, width offset).
     pub test_panel_area: Option<crate::Rect>,
     pub test_panel_drag: Option<(u16, i16)>,
+    /// Cells of the test panel's header buttons in the latest terminal frame.
+    pub test_panel_buttons: Vec<(crate::Rect, super::TestPanelButton)>,
+    /// Header button under the mouse pointer.
+    pub hovered_test_panel_button: Option<super::TestPanelButton>,
     /// Cached buffer area from last render (for screen-to-buffer coordinate conversion)
     pub last_buffer_area: Option<crate::Rect>,
     /// Largest valid scroll offset for the visible walkthrough answer.

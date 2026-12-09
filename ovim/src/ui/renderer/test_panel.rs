@@ -1,10 +1,11 @@
 //! Right-side test panel rendering.
 //!
 //! Shown when the test panel is open (`<Space>tt` / auto-opened by a test
-//! run). Displays the latest run with live streaming output, plus a
-//! one-line summary per previous run.
+//! run). The header row has a Watch button and a Close button. Below it the
+//! panel displays the latest run with live streaming output, plus a one-line
+//! summary per previous run.
 
-use ovim_core::editor::{TestRun, TestRunStatus};
+use ovim_core::editor::{TestPanelButton, TestRun, TestRunStatus};
 use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
@@ -26,19 +27,20 @@ mod colors {
     pub const DIM: Color = Color::Rgb(127, 132, 156); // Overlay1
     pub const BORDER: Color = Color::DarkGray;
     pub const KEY: Color = Color::White;
+    pub const BUTTON: Color = Color::Rgb(49, 50, 68); // Surface0
+    pub const BUTTON_HOVER: Color = Color::Rgb(88, 91, 112); // Surface2
+    pub const WATCH_ON: Color = Color::Rgb(38, 66, 59);
 }
 
 const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-pub fn render_test_panel(frame: &mut Frame, editor: &Editor, area: Rect) {
+/// Rows a panel needs before one of them goes to the key hints.
+const MIN_ROWS_FOR_KEY_HINTS: u16 = 10;
+
+pub fn render_test_panel(frame: &mut Frame, editor: &mut Editor, area: Rect) {
+    editor.render_cache.test_panel_buttons.clear();
     let block = Block::default()
         .borders(Borders::LEFT)
-        .title(" Tests ")
-        .title_style(
-            Style::default()
-                .fg(colors::TEXT)
-                .add_modifier(Modifier::BOLD),
-        )
         .border_style(Style::default().fg(colors::BORDER));
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -46,12 +48,147 @@ pub fn render_test_panel(frame: &mut Frame, editor: &Editor, area: Rect) {
         return;
     }
 
+    let header = Rect::new(inner.x, inner.y, inner.width, 1);
+    let buttons = header_buttons(
+        header,
+        editor.options.test_watch,
+        editor.render_cache.hovered_test_panel_button,
+    );
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            " Tests",
+            Style::default()
+                .fg(colors::TEXT)
+                .add_modifier(Modifier::BOLD),
+        )),
+        header,
+    );
+    for button in &buttons {
+        frame.render_widget(
+            Paragraph::new(Span::styled(button.label, button.style)),
+            button.area,
+        );
+    }
+    editor.render_cache.test_panel_buttons = buttons
+        .iter()
+        .map(|button| {
+            (
+                crate::key_convert::convert_ratatui_rect(button.area),
+                button.kind,
+            )
+        })
+        .collect();
+
+    let mut body = Rect::new(inner.x, inner.y + 1, inner.width, inner.height - 1);
     let panel = editor.test_panel();
     let lines = match panel.latest() {
-        Some(latest) => run_lines(panel.runs.as_slice(), latest, inner.height as usize),
+        Some(latest) => {
+            if inner.height >= MIN_ROWS_FOR_KEY_HINTS {
+                body.height -= 1;
+                frame.render_widget(
+                    Paragraph::new(key_hints(body.width)),
+                    Rect::new(body.x, body.y + body.height, body.width, 1),
+                );
+            }
+            run_lines(panel.runs.as_slice(), latest, body.height as usize)
+        }
         None => empty_state_lines(),
     };
-    frame.render_widget(Paragraph::new(lines), inner);
+    frame.render_widget(Paragraph::new(lines), body);
+}
+
+/// A header button: its cells, text and colours.
+struct HeaderButton {
+    kind: TestPanelButton,
+    area: Rect,
+    label: &'static str,
+    style: Style,
+}
+
+/// The Watch and Close buttons, right-aligned in the header row. A narrow
+/// panel shows Watch as its dot alone, then drops it; Close goes last.
+fn header_buttons(
+    header: Rect,
+    watch_on: bool,
+    hovered: Option<TestPanelButton>,
+) -> Vec<HeaderButton> {
+    const TITLE_WIDTH: u16 = 6; // " Tests"
+    const CLOSE: &str = " ✕ ";
+    let width = |label: &str| Span::raw(label).width() as u16;
+    let (watch_full, watch_short) = if watch_on {
+        (" ● watch on ", " ● ")
+    } else {
+        (" ○ watch off ", " ○ ")
+    };
+    let close_width = width(CLOSE);
+    let room_left_of_close = header.width.saturating_sub(close_width + 1);
+    let watch = [watch_full, watch_short]
+        .into_iter()
+        .find(|label| TITLE_WIDTH + 1 + width(label) <= room_left_of_close)
+        .or_else(|| (width(watch_short) <= room_left_of_close).then_some(watch_short));
+
+    let style = |kind: TestPanelButton| {
+        let is_hovered = hovered == Some(kind);
+        match kind {
+            TestPanelButton::Watch if watch_on => Style::default()
+                .fg(colors::PASS)
+                .bg(if is_hovered {
+                    colors::BUTTON_HOVER
+                } else {
+                    colors::WATCH_ON
+                })
+                .add_modifier(Modifier::BOLD),
+            TestPanelButton::Close if is_hovered => {
+                Style::default().fg(colors::FAIL).bg(colors::BUTTON_HOVER)
+            }
+            _ if is_hovered => Style::default().fg(colors::TEXT).bg(colors::BUTTON_HOVER),
+            _ => Style::default().fg(colors::DIM).bg(colors::BUTTON),
+        }
+    };
+
+    let mut buttons = Vec::new();
+    let close_x = header.x + header.width - close_width;
+    if let Some(label) = watch {
+        let watch_width = width(label);
+        buttons.push(HeaderButton {
+            kind: TestPanelButton::Watch,
+            area: Rect::new(close_x - 1 - watch_width, header.y, watch_width, 1),
+            label,
+            style: style(TestPanelButton::Watch),
+        });
+    }
+    buttons.push(HeaderButton {
+        kind: TestPanelButton::Close,
+        area: Rect::new(close_x, header.y, close_width, 1),
+        label: CLOSE,
+        style: style(TestPanelButton::Close),
+    });
+    buttons
+}
+
+/// The keys that act on the panel, as many as fit in `width` columns.
+fn key_hints(width: u16) -> Line<'static> {
+    const HINTS: [(&str, &str); 3] = [
+        ("<Space>tt", "close"),
+        ("<Space>tw", "watch"),
+        ("<Space>tl", "rerun"),
+    ];
+    let key = Style::default().fg(colors::TEXT);
+    let label = Style::default().fg(colors::DIM);
+    let mut spans = vec![Span::raw(" ")];
+    let mut used = 1;
+    for (index, (keys, what)) in HINTS.iter().enumerate() {
+        let separator = if index == 0 { "" } else { " · " };
+        let needed = separator.chars().count() + keys.len() + 1 + what.len();
+        if used + needed > width as usize {
+            break;
+        }
+        used += needed;
+        spans.push(Span::styled(separator, label));
+        spans.push(Span::styled(*keys, key));
+        spans.push(Span::styled(format!(" {what}"), label));
+    }
+    Line::from(spans)
 }
 
 /// Keybinding cheat sheet shown before any test has run.
@@ -67,8 +204,8 @@ fn empty_state_lines() -> Vec<Line<'static>> {
         ("<Space>tl", "re-run the last test"),
         ("<Space>tv", "jump to the last-run test"),
         ("<Space>to", "raw output in a buffer"),
-        ("<Esc>", "close this panel"),
-        ("<Space>tt", "toggle this panel"),
+        ("<Space>tw", "watch: run tests on save"),
+        ("<Space>tt", "close this panel"),
     ];
 
     let mut lines = vec![
@@ -416,6 +553,52 @@ mod tests {
 
         assert!(lines.contains(&" src/test/java/shop/PricingTest.java:11".to_string()));
         assert!(lines.contains(&" AssertionFailedError: expected: <9000> but was: <0>".to_string()));
+    }
+
+    fn header(width: u16) -> Rect {
+        Rect::new(50, 0, width, 1)
+    }
+
+    #[test]
+    fn the_header_has_a_watch_button_and_a_close_button_at_its_right_edge() {
+        let buttons = header_buttons(header(40), false, None);
+
+        let kinds: Vec<TestPanelButton> = buttons.iter().map(|button| button.kind).collect();
+        assert_eq!(kinds, [TestPanelButton::Watch, TestPanelButton::Close]);
+        assert_eq!(buttons[0].label, " ○ watch off ");
+        assert_eq!(buttons[1].label, " ✕ ");
+        // Close ends at the last column, Watch sits one column left of it.
+        assert_eq!(buttons[1].area.x + buttons[1].area.width, 90);
+        assert_eq!(
+            buttons[0].area.x + buttons[0].area.width + 1,
+            buttons[1].area.x
+        );
+        assert_eq!(
+            header_buttons(header(40), true, None)[0].label,
+            " ● watch on "
+        );
+    }
+
+    #[test]
+    fn a_narrow_header_keeps_the_close_button_and_shortens_watch() {
+        let short = header_buttons(header(16), true, None);
+        assert_eq!(short[0].label, " ● ");
+        assert_eq!(short[1].kind, TestPanelButton::Close);
+
+        let closest = header_buttons(header(5), true, None);
+        assert_eq!(closest.len(), 1);
+        assert_eq!(closest[0].kind, TestPanelButton::Close);
+        assert_eq!(closest[0].area.x + closest[0].area.width, 55);
+    }
+
+    #[test]
+    fn key_hints_show_the_keys_that_fit() {
+        assert_eq!(
+            text(&key_hints(60)),
+            " <Space>tt close · <Space>tw watch · <Space>tl rerun"
+        );
+        assert_eq!(text(&key_hints(40)), " <Space>tt close · <Space>tw watch");
+        assert_eq!(text(&key_hints(20)), " <Space>tt close");
     }
 
     #[test]

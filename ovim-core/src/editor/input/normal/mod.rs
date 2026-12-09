@@ -68,10 +68,11 @@ pub fn handle_normal_mode(editor: &mut Editor, key_event: KeyEvent) -> Result<()
     if editor.handle_pseudocode_key(key_event) {
         return Ok(());
     }
-    // Output panels can be passive rather than focused, so Escape must hide them
-    // even when a pending operator or multi-key command consumes the key.
+    // The run console can be passive rather than focused, so Escape must hide it
+    // even when a pending operator or multi-key command consumes the key. The
+    // test panel stays: Escape is part of ordinary editing, and `<Space>tt`
+    // closes the panel.
     if key_event.code == KeyCode::Esc {
-        editor.close_test_panel();
         editor.close_run_console();
     }
 

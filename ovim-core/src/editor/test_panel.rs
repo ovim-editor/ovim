@@ -3,7 +3,8 @@
 //! Test runs stream their output line-by-line into a `TestRun` record shown
 //! in a dedicated panel on the right side of the editor (toggled with
 //! `<Space>tt` / `:TestPanel`). The panel keeps a short history of runs so
-//! you can see at a glance what passed recently.
+//! you can see at a glance what passed recently. Its header has a Watch
+//! button (`<Space>tw` / `:TestWatch`) and a Close button.
 
 use crate::editor::Editor;
 use std::path::{Path, PathBuf};
@@ -86,9 +87,21 @@ impl TestRun {
     }
 }
 
+/// A button in the test panel's header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestPanelButton {
+    /// Turns test watch on or off (`<Space>tw`).
+    Watch,
+    /// Closes the panel (`<Space>tt`).
+    Close,
+}
+
 #[derive(Default)]
 pub struct TestPanelState {
     pub open: bool,
+    /// The user has been told that test watch does nothing for this language
+    /// server. Cleared when watch is turned on again.
+    pub(crate) watch_unsupported_noted: bool,
     /// Columns added to (or taken from) the default panel width.
     pub width_delta: i16,
     /// Run history, newest last.
@@ -150,19 +163,63 @@ impl Editor {
 
     /// `<Space>tt` / `:TestPanel` - toggle the test panel.
     pub fn toggle_test_panel(&mut self) {
-        let panel = &mut self.build.test_panel;
-        panel.open = !panel.open;
-        if panel.open && panel.runs.is_empty() {
+        if self.build.test_panel.open {
+            self.close_test_panel();
+            return;
+        }
+        self.build.test_panel.open = true;
+        if self.build.test_panel.runs.is_empty() {
             self.set_status_message(
                 "Test panel open. <Space>tn runs the nearest test, <Space>tf the file".to_string(),
             );
         }
+        self.mark_dirty();
     }
 
     /// Hide the test panel without affecting a test running in the background.
     pub fn close_test_panel(&mut self) {
         self.build.test_panel.open = false;
         self.render_cache.test_panel_drag = None;
+        self.render_cache.test_panel_buttons.clear();
+        self.render_cache.hovered_test_panel_button = None;
+        self.mark_dirty();
+    }
+
+    /// `<Space>tw` - turn test watch on or off.
+    pub fn toggle_test_watch(&mut self) {
+        let message = self.set_test_watch(!self.options.test_watch);
+        self.set_status_message(message.to_string());
+    }
+
+    /// `:TestWatch on|off`. Returns the line for the status bar.
+    pub fn set_test_watch(&mut self, on: bool) -> &'static str {
+        self.options.test_watch = on;
+        self.build.test_panel.watch_unsupported_noted = false;
+        self.mark_dirty();
+        if on {
+            "Test watch on: impacted tests run when you save"
+        } else {
+            "Test watch off"
+        }
+    }
+
+    /// A click on a button in the test panel's header.
+    pub fn press_test_panel_button(&mut self, button: TestPanelButton) {
+        match button {
+            TestPanelButton::Watch => self.toggle_test_watch(),
+            TestPanelButton::Close => self.close_test_panel(),
+        }
+    }
+
+    /// Tells the user, once, that saving does not run tests in this file:
+    /// its language server cannot find the tests a change affects.
+    pub(crate) fn note_test_watch_unsupported(&mut self, language_id: &str) {
+        if std::mem::replace(&mut self.build.test_panel.watch_unsupported_noted, true) {
+            return;
+        }
+        self.set_status_message(format!(
+            "Test watch does nothing here: the {language_id} language server cannot find impacted tests (Hyperion can, for Java and Kotlin)"
+        ));
     }
 
     /// `<Space>to` / `:TestOutput` - open the raw output of the last

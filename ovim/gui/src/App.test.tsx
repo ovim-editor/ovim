@@ -1880,13 +1880,16 @@ describe("Ovim Solid workbench", () => {
 
     it("exposes test rerun and full-output actions without duplicating a running job", () => {
         mockSnapshot.testPanel = {
-            scope: "nearest",
-            command: "cargo test focused_case",
-            directory: "ovim",
-            status: "running",
-            elapsedMs: 1200,
-            truncated: 0,
-            lines: [],
+            watch: false,
+            run: {
+                scope: "nearest",
+                command: "cargo test focused_case",
+                directory: "ovim",
+                status: "running",
+                elapsedMs: 1200,
+                truncated: 0,
+                lines: [],
+            },
         };
 
         try {
@@ -1908,6 +1911,58 @@ describe("Ovim Solid workbench", () => {
             expect(
                 vi.mocked(HTMLElement.prototype.focus).mock.contexts.at(-1),
             ).toBe(screen.getByLabelText("Ovim editor input"));
+        } finally {
+            delete mockSnapshot.testPanel;
+        }
+    });
+
+    it("shows the test panel before the first run, with its keys and the Watch and Close buttons", () => {
+        mockSnapshot.testPanel = { watch: false };
+
+        try {
+            render(() => <App />);
+            const panel = screen.getByRole("region", { name: "Test output" });
+            expect(panel.textContent).toContain("No test runs yet");
+            expect(panel.textContent).toContain("Space T T");
+            expect(panel.textContent).toContain("Close this panel");
+            expect(
+                screen
+                    .getByRole("button", { name: "Watch" })
+                    .getAttribute("aria-pressed"),
+            ).toBe("false");
+            expect(
+                screen
+                    .getByRole("button", { name: "Close test panel" })
+                    .getAttribute("title"),
+            ).toBe("Close test panel · Space T T");
+            expect(screen.queryByRole("button", { name: "Rerun" })).toBeNull();
+        } finally {
+            delete mockSnapshot.testPanel;
+        }
+    });
+
+    it("marks the Watch button as pressed while test watch is on", () => {
+        mockSnapshot.testPanel = {
+            watch: true,
+            run: {
+                scope: "impacted",
+                command: "hyperion.runImpactedTests",
+                directory: "shop",
+                status: "passed",
+                elapsedMs: 80,
+                summary: "3 passed",
+                truncated: 0,
+                lines: ["✓ discount (12ms)"],
+            },
+        };
+
+        try {
+            render(() => <App />);
+            const watch = screen.getByRole("button", { name: "Watch" });
+            expect(watch.getAttribute("aria-pressed")).toBe("true");
+            expect(watch.getAttribute("title")).toBe(
+                "Stop running impacted tests on save · Space T W",
+            );
         } finally {
             delete mockSnapshot.testPanel;
         }
@@ -2335,8 +2390,9 @@ describe("Ovim Solid workbench", () => {
         fireEvent(details, new Event("toggle"));
         await Promise.resolve();
         expect(
-            result.container.querySelector(".chat-activity-entry.tool > header b")
-                ?.textContent,
+            result.container.querySelector(
+                ".chat-activity-entry.tool > header b",
+            )?.textContent,
         ).toBe("Run cargo test");
         expect(result.container.textContent).not.toContain("Bash");
     });

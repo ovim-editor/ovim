@@ -603,13 +603,15 @@ pub(super) fn code_explanation(editor: &Editor) -> Option<GuiCodeExplanation> {
 }
 
 pub(super) fn test_panel(editor: &Editor) -> Option<GuiTestPanel> {
-    let panel = editor.test_panel();
-    let run = editor
-        .is_test_panel_open()
-        .then(|| panel.latest())
-        .flatten()?;
+    editor.is_test_panel_open().then(|| GuiTestPanel {
+        watch: editor.options.test_watch,
+        run: editor.test_panel().latest().map(test_run),
+    })
+}
+
+fn test_run(run: &ovim_core::editor::TestRun) -> GuiTestRun {
     let start = run.lines.len().saturating_sub(300);
-    Some(GuiTestPanel {
+    GuiTestRun {
         scope: run.scope_label.to_string(),
         command: run.command.clone(),
         directory: run.dir_name.clone(),
@@ -633,7 +635,7 @@ pub(super) fn test_panel(editor: &Editor) -> Option<GuiTestPanel> {
             .iter()
             .map(|line| truncate_panel_text(line, 2_000))
             .collect(),
-    })
+    }
 }
 
 pub(super) fn problem_list(editor: &Editor) -> Option<GuiProblemList> {

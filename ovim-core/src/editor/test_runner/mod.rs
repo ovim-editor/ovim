@@ -6,6 +6,7 @@
 //! - `<Space>tl` / `:TestLast`    — re-run the last test command
 //! - `<Space>tv` / `:TestVisit`   — jump back to the last-tested position
 //! - `<Space>tt` / `:TestPanel`   — toggle the right-side test panel
+//! - `<Space>tw` / `:TestWatch`   — toggle test watch (impacted tests on save)
 //! - `<Space>to` / `:TestOutput`  — raw output in a scratch buffer
 //!
 //! Commands run through the launch pipeline (`launch_flow/`: process group,

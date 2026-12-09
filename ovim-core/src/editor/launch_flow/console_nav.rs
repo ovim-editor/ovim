@@ -11,6 +11,12 @@ use crate::launch::console::LineKind;
 use crate::launch::lsp;
 use crate::launch::stacktrace;
 
+/// The server command behind `<Space>ti` and test watch.
+const IMPACTED_TESTS: &str = "hyperion.runImpactedTests";
+/// Marks the result of a watch save whose language server lacks
+/// [`IMPACTED_TESTS`]. Its error value is the language id.
+const WATCH_UNSUPPORTED: &str = "hyperion.runImpactedTests:watch-unsupported";
+
 impl Editor {
     // ------------------------------------------------------------------
     // Entry points (called from keys and commands; never block)
@@ -128,14 +134,15 @@ impl Editor {
             "hyperion.runImpactedTests".to_string()
         };
         tokio::spawn(async move {
-            let result = lsp::execute_for_document(
-                manager,
-                &language_id,
-                &file,
-                "hyperion.runImpactedTests",
-                args,
-            )
-            .await;
+            if silent_if_unsupported
+                && lsp::provides_command(&manager, &language_id, &file, IMPACTED_TESTS).await
+                    == Some(false)
+            {
+                let _ = tx.send((WATCH_UNSUPPORTED.to_string(), Err(language_id)));
+                return;
+            }
+            let result =
+                lsp::execute_for_document(manager, &language_id, &file, IMPACTED_TESTS, args).await;
             let _ = tx.send((command, result));
         });
         self.launch.server_command = Some(rx);
@@ -288,6 +295,9 @@ impl Editor {
         self.launch.server_command = None;
         let is_watch_impacted = command == "hyperion.runImpactedTests:watch";
         match result {
+            Err(language_id) if command == WATCH_UNSUPPORTED => {
+                self.note_test_watch_unsupported(&language_id);
+            }
             Err(message) => {
                 if command == "hyperion.verifyChange" {
                     // Graceful general-purpose fallback when LSP doesn't advertise hyperion.verifyChange.
@@ -682,6 +692,42 @@ mod tests {
         .expect("receiver is alive");
         editor.launch.server_command = Some(rx);
         assert!(editor.poll_server_command());
+    }
+
+    fn watch_save_without_impacted_tests(editor: &mut Editor, language_id: &str) {
+        let (tx, rx) = oneshot::channel();
+        tx.send((
+            super::WATCH_UNSUPPORTED.to_string(),
+            Err(language_id.to_string()),
+        ))
+        .expect("receiver is alive");
+        editor.launch.server_command = Some(rx);
+        editor.poll_server_command();
+    }
+
+    /// A watch button that silently does nothing looks broken.
+    #[test]
+    fn a_watch_save_says_once_that_the_language_server_cannot_find_impacted_tests() {
+        let mut editor = Editor::new();
+        editor.toggle_test_watch();
+
+        watch_save_without_impacted_tests(&mut editor, "rust");
+        assert_eq!(
+            editor.status_message(),
+            "Test watch does nothing here: the rust language server cannot find impacted tests (Hyperion can, for Java and Kotlin)"
+        );
+
+        editor.set_status_message("saved".to_string());
+        watch_save_without_impacted_tests(&mut editor, "rust");
+        assert_eq!(editor.status_message(), "saved", "the note is not repeated");
+
+        // Turning watch on again is a new question, so it is answered again.
+        editor.toggle_test_watch();
+        editor.toggle_test_watch();
+        watch_save_without_impacted_tests(&mut editor, "rust");
+        assert!(editor
+            .status_message()
+            .starts_with("Test watch does nothing here"));
     }
 
     #[test]

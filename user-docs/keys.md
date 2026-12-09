@@ -76,7 +76,8 @@ pull base; `:set signbase=head` shows only uncommitted changes. See
 | `<Space>ti` | Run impacted tests |
 | `<Space>td` / `<Space>tD` | Debug the nearest test / the file's tests |
 | `<Space>tl` / `<Space>tv` | Rerun the last test / jump to it |
-| `<Space>tt` / `<Space>to` | Toggle the test panel / open raw test output |
+| `<Space>tt` / `<Space>to` | Open or close the test panel / open raw test output |
+| `<Space>tw` | Turn test watch on or off (run impacted tests on save) |
 
 ## AI
 

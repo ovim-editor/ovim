@@ -69,6 +69,11 @@ pub fn handle_mouse_event(editor: &mut Editor, event: MouseEvent) -> Result<Opti
         None
     };
     if event.kind == MouseEventKind::Moved {
+        let button = test_panel_button_at(editor, event.column, event.row);
+        if editor.render_cache.hovered_test_panel_button != button {
+            editor.render_cache.hovered_test_panel_button = button;
+            editor.mark_dirty();
+        }
         let hovered = lens_target.as_ref().map(|target| target.area);
         if editor.render_cache.hovered_code_lens != hovered {
             editor.render_cache.hovered_code_lens = hovered;
@@ -712,6 +717,10 @@ fn handle_left_click(editor: &mut Editor, col: u16, row: u16) -> Result<Option<S
         return Ok(None);
     }
 
+    if let Some(button) = test_panel_button_at(editor, col, row) {
+        editor.press_test_panel_button(button);
+        return Ok(None);
+    }
     if editor.is_test_panel_open()
         && editor
             .render_cache
@@ -817,6 +826,23 @@ fn handle_ai_chat_input_click(editor: &mut Editor, col: u16, row: u16) -> bool {
     editor.render_cache.ai_chat_text_selecting = false;
     editor.clear_ai_chat_text_selection_autoscroll();
     true
+}
+
+/// The test panel header button drawn at this cell in the latest frame.
+fn test_panel_button_at(
+    editor: &Editor,
+    col: u16,
+    row: u16,
+) -> Option<crate::editor::TestPanelButton> {
+    if !editor.is_test_panel_open() {
+        return None;
+    }
+    editor
+        .render_cache
+        .test_panel_buttons
+        .iter()
+        .find(|(area, _)| area.contains(col, row))
+        .map(|(_, button)| *button)
 }
 
 fn handle_left_drag(editor: &mut Editor, col: u16, row: u16) -> Result<()> {
@@ -1118,6 +1144,73 @@ mod tests {
         assert!(editor.render_cache.test_panel_drag.is_none());
         handle_left_drag(&mut editor, 60, 5).unwrap();
         assert_eq!(editor.test_panel().width_delta, -20);
+    }
+
+    fn editor_with_test_panel_buttons() -> Editor {
+        use crate::editor::TestPanelButton;
+        let mut editor = Editor::with_content("hello");
+        editor.toggle_test_panel();
+        let button = |x, width| crate::Rect {
+            x,
+            y: 0,
+            width,
+            height: 1,
+        };
+        editor.render_cache.test_panel_buttons = vec![
+            (button(80, 11), TestPanelButton::Watch),
+            (button(92, 7), TestPanelButton::Close),
+        ];
+        editor
+    }
+
+    #[test]
+    fn clicking_the_test_panel_watch_button_turns_watch_on_and_off() {
+        let mut editor = editor_with_test_panel_buttons();
+        assert!(!editor.options.test_watch);
+
+        handle_left_click(&mut editor, 85, 0).unwrap();
+        assert!(editor.options.test_watch);
+        assert!(editor.is_test_panel_open());
+        assert_eq!(
+            editor.status_message(),
+            "Test watch on: impacted tests run when you save"
+        );
+
+        handle_left_click(&mut editor, 85, 0).unwrap();
+        assert!(!editor.options.test_watch);
+        assert_eq!(editor.buffer().cursor().col().0, 0);
+    }
+
+    #[test]
+    fn clicking_the_test_panel_close_button_closes_the_panel() {
+        let mut editor = editor_with_test_panel_buttons();
+
+        handle_left_click(&mut editor, 94, 0).unwrap();
+
+        assert!(!editor.is_test_panel_open());
+        // The buttons of the closed panel are gone: the same cell is free.
+        handle_left_click(&mut editor, 94, 0).unwrap();
+        assert!(!editor.is_test_panel_open());
+    }
+
+    #[test]
+    fn moving_over_a_test_panel_button_highlights_it() {
+        use crate::editor::TestPanelButton;
+        let mut editor = editor_with_test_panel_buttons();
+        let moved = |column, row| MouseEvent {
+            kind: MouseEventKind::Moved,
+            column,
+            row,
+        };
+
+        handle_mouse_event(&mut editor, moved(93, 0)).unwrap();
+        assert_eq!(
+            editor.render_cache.hovered_test_panel_button,
+            Some(TestPanelButton::Close)
+        );
+
+        handle_mouse_event(&mut editor, moved(10, 5)).unwrap();
+        assert_eq!(editor.render_cache.hovered_test_panel_button, None);
     }
 
     #[test]

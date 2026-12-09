@@ -157,6 +157,21 @@ pub async fn execute_for_document(
     Err(last)
 }
 
+/// Whether a ready server for `file` lists `command` in its
+/// `executeCommandProvider`. `None` while no server is ready to be asked.
+pub async fn provides_command(
+    manager: &LspManager,
+    language_id: &str,
+    file: &Path,
+    command: &str,
+) -> Option<bool> {
+    match capable_servers(manager, language_id, file, command).await {
+        Ok(_) => Some(true),
+        Err(ResolveOutcome::Unsupported(_)) => Some(false),
+        Err(_) => None,
+    }
+}
+
 /// `hyperion.runConfigurations` from the server owning `file`.
 pub async fn run_configurations(
     manager: &LspManager,

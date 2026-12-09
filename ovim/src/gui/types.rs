@@ -588,6 +588,15 @@ pub struct GuiChatMessage {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GuiTestPanel {
+    /// Test watch is on: impacted tests run on save.
+    pub watch: bool,
+    /// The latest run. `None` before the first test run.
+    pub run: Option<GuiTestRun>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuiTestRun {
     pub scope: String,
     pub command: String,
     pub directory: String,

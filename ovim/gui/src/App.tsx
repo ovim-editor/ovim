@@ -3713,64 +3713,138 @@ function App() {
         </Show>
     );
 
+    /** Keys listed in the test panel before the first run. */
+    const testPanelKeys: Array<[keys: string, action: string]> = [
+        ["Space T N", "Run the nearest test"],
+        ["Space T F", "Run this file's tests"],
+        ["Space T A", "Run the whole suite"],
+        ["Space T L", "Rerun the last test"],
+        ["Space T W", "Watch: run impacted tests on save"],
+        ["Space T T", "Close this panel"],
+    ];
+
     const TestPanel = () => (
         <Show when={view().testPanel}>
-            {(test) => (
+            {(panel) => (
                 <section
                     class="side-panel test-panel"
                     aria-label="Test output"
-                    aria-busy={test().status === "running"}
+                    aria-busy={panel().run?.status === "running"}
                 >
                     <header class="side-panel-header">
                         <div>
-                            <b>{test().scope} tests</b>
-                            <small>{test().directory}</small>
+                            <b>
+                                {panel().run
+                                    ? `${panel().run!.scope} tests`
+                                    : "Tests"}
+                            </b>
+                            <small>
+                                {panel().run?.directory ?? "No test runs yet"}
+                            </small>
                         </div>
-                        <span class={`run-status ${test().status}`}>
-                            {/* Announce status changes only, not the
-                                ticking timer. */}
-                            <span role="status" aria-live="polite">
-                                {test().status}
-                            </span>{" "}
-                            · {formatElapsed(test().elapsedMs)}
-                        </span>
-                    </header>
-                    <div class="run-command">$ {test().command}</div>
-                    <pre class="output-lines">
-                        <Show when={test().truncated}>
-                            <i>… {test().truncated} earlier lines</i>
-                        </Show>
-                        <For
-                            each={test().lines}
-                            fallback={
-                                <span class="output-empty">
-                                    No test output yet
+                        <Show when={panel().run}>
+                            {(run) => (
+                                <span class={`run-status ${run().status}`}>
+                                    {/* Announce status changes only, not the
+                                        ticking timer. */}
+                                    <span role="status" aria-live="polite">
+                                        {run().status}
+                                    </span>{" "}
+                                    · {formatElapsed(run().elapsedMs)}
                                 </span>
-                            }
-                        >
-                            {(line) => <span>{line}</span>}
-                        </For>
-                    </pre>
-                    <footer class="panel-summary">
-                        <span>{test().summary || "Output updates live"}</span>
-                        <div>
+                            )}
+                        </Show>
+                        <div class="panel-header-controls">
                             <button
                                 type="button"
-                                disabled={test().status === "running"}
-                                title="Rerun last test · Space T L"
-                                onClick={() => void runEditorShortcut(" tl")}
+                                class="watch-toggle"
+                                classList={{ enabled: panel().watch }}
+                                aria-pressed={panel().watch}
+                                title={
+                                    panel().watch
+                                        ? "Stop running impacted tests on save · Space T W"
+                                        : "Run impacted tests on save · Space T W"
+                                }
+                                onClick={() => void runEditorShortcut(" tw")}
                             >
-                                Rerun
+                                <span aria-hidden="true">
+                                    {panel().watch ? "●" : "○"}
+                                </span>
+                                Watch
                             </button>
-                            <button
-                                type="button"
-                                title="Open full output · Space T O"
-                                onClick={() => void runEditorShortcut(" to")}
-                            >
-                                Full output
-                            </button>
+                            <IconButton
+                                icon="close"
+                                label="Close test panel"
+                                shortcut="Space T T"
+                                size={16}
+                                onClick={() => void runEditorShortcut(" tt")}
+                            />
                         </div>
-                    </footer>
+                    </header>
+                    <Show
+                        when={panel().run}
+                        fallback={
+                            <dl class="test-panel-keys">
+                                <For each={testPanelKeys}>
+                                    {([keys, action]) => (
+                                        <div>
+                                            <dt>{keys}</dt>
+                                            <dd>{action}</dd>
+                                        </div>
+                                    )}
+                                </For>
+                            </dl>
+                        }
+                    >
+                        {(run) => (
+                            <>
+                                <div class="run-command">$ {run().command}</div>
+                                <pre class="output-lines">
+                                    <Show when={run().truncated}>
+                                        <i>… {run().truncated} earlier lines</i>
+                                    </Show>
+                                    <For
+                                        each={run().lines}
+                                        fallback={
+                                            <span class="output-empty">
+                                                No test output yet
+                                            </span>
+                                        }
+                                    >
+                                        {(line) => <span>{line}</span>}
+                                    </For>
+                                </pre>
+                                <footer class="panel-summary">
+                                    <span>
+                                        {run().summary || "Output updates live"}
+                                    </span>
+                                    <div>
+                                        <button
+                                            type="button"
+                                            disabled={
+                                                run().status === "running"
+                                            }
+                                            title="Rerun last test · Space T L"
+                                            onClick={() =>
+                                                void runEditorShortcut(" tl")
+                                            }
+                                        >
+                                            Rerun
+                                        </button>
+                                        <button
+                                            type="button"
+                                            title="Open full output · Space T O"
+                                            onClick={() =>
+                                                void runEditorShortcut(" to")
+                                            }
+                                        >
+                                            Full output
+                                        </button>
+                                    </div>
+                                </footer>
+                            </>
+                        )}
+                    </Show>
                 </section>
             )}
         </Show>
@@ -4440,7 +4514,7 @@ function App() {
                 panels.push({
                     id: "tests",
                     label: "Tests",
-                    state: tests.status,
+                    state: tests.run?.status ?? "no runs",
                     icon: "test",
                     component: TestPanel,
                 });

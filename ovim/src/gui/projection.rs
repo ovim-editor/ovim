@@ -1451,6 +1451,22 @@ mod tests {
         Decoration, DecorationPlacement, DecorationSource, DecorationStyle,
     };
 
+    /// The panel is where watch is turned on, so it shows before any test ran.
+    #[test]
+    fn an_open_test_panel_without_runs_is_sent_with_the_watch_state() {
+        let mut editor = Editor::with_content("fn main() {}\n");
+        assert_eq!(snapshot(&editor, 0).test_panel, None);
+
+        editor.toggle_test_panel();
+        let panel = snapshot(&editor, 1).test_panel.expect("the open panel");
+        assert!(!panel.watch);
+        assert_eq!(panel.run, None);
+
+        editor.toggle_test_watch();
+        let panel = snapshot(&editor, 2).test_panel.expect("the open panel");
+        assert!(panel.watch);
+    }
+
     #[test]
     fn gui_projection_emits_inline_debug_values_and_test_badges_as_eol_decorations() {
         let mut editor = Editor::with_content(

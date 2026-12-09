@@ -222,7 +222,8 @@ pub use single_line_input::SingleLineInput;
 pub use snippet_session::SnippetSession;
 pub use tabpage::{TabPage, TabPageId, TabPageManager};
 pub use test_panel::{
-    format_duration, TestFailure, TestPanelState, TestRun, TestRunStatus, TestSourceLocation,
+    format_duration, TestFailure, TestPanelButton, TestPanelState, TestRun, TestRunStatus,
+    TestSourceLocation,
 };
 pub use textobjects::{TextObjectRange, TextObjects};
 pub use theme_state::ThemeState;
