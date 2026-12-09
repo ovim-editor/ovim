@@ -15,6 +15,7 @@ mod decoration_drift_test;
 mod decoration_projection_test;
 mod decoration_snapshot_test;
 mod decoration_step_e_test;
+mod diff_review_sticky_test;
 mod diff_review_test;
 mod emoji_tab_rendering_test;
 mod file_tree_render_test;

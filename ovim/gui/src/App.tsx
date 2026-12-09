@@ -3510,15 +3510,9 @@ function App() {
                                       )
                                 : undefined
                         }
-                        onCoreKey={(key) => {
+                        onCoreKey={async (keys) => {
                             inputSink.focus({ preventScroll: true });
-                            void sendKey({
-                                key,
-                                shift: false,
-                                control: false,
-                                alt: false,
-                                meta: false,
-                            });
+                            for (const key of keys) await sendKey(key);
                         }}
                         onNavigateReviewLine={(line) => {
                             void mutate("gui_set_cursor", {

@@ -29,6 +29,11 @@ import {
     type Reconstruction,
 } from "./FlowDiffModel";
 import { FileLine, type Side } from "./FlowDiffCode";
+import { createDiffCursor, isCommentRow } from "./FlowDiffCursor";
+import { createDiffKeymap } from "./FlowDiffKeymap";
+import { DiffKeyReference } from "./FlowDiffKeys";
+import { createDiffSearch } from "./FlowDiffSearch";
+import type { GuiKeyInput } from "./types";
 import { MoveOverlay, pairedMoveLine } from "./FlowDiffMove";
 import { sectionPairing } from "./FlowDiffPairing";
 import {
@@ -65,7 +70,8 @@ export type FlowDiffProps = {
             | "return_to_live_diff",
     ) => void;
     onExpandContext?: (id: string, up: boolean, all?: boolean) => void;
-    onCoreKey?: (key: ":" | " ") => void;
+    /** Keys the editor owns: `:`, the leader, window and tab commands. */
+    onCoreKey?: (keys: GuiKeyInput[]) => void;
 };
 
 function defaultReviewView(review: FlowDiffReview): "files" | "guided" {
@@ -78,41 +84,6 @@ function defaultReviewView(review: FlowDiffReview): "files" | "guided" {
 
 export default function FlowDiff(props: FlowDiffProps) {
     let panel: HTMLElement | undefined;
-    let searchInput: HTMLInputElement | undefined;
-    const [searchOpen, setSearchOpen] = createSignal(false);
-    const [searchText, setSearchText] = createSignal("");
-    const [searchCount, setSearchCount] = createSignal(0);
-    const [searchIndex, setSearchIndex] = createSignal(-1);
-    let searchMatches: HTMLElement[] = [];
-    const openSearch = () => {
-        setSearchOpen(true);
-        queueMicrotask(() => {
-            searchInput?.focus();
-            searchInput?.select();
-        });
-    };
-    const selectSearchMatch = (index: number) => {
-        searchMatches.forEach((line) =>
-            line.classList.remove("flow-search-current"),
-        );
-        if (!searchMatches.length) {
-            setSearchIndex(-1);
-            return;
-        }
-        const next = (index + searchMatches.length) % searchMatches.length;
-        setSearchIndex(next);
-        const line = searchMatches[next];
-        line.classList.add("flow-search-current");
-        line.scrollIntoView?.({ block: "center", inline: "nearest" });
-    };
-    const stepSearch = (direction: number) =>
-        selectSearchMatch(searchIndex() + direction);
-    onMount(() => {
-        panel?.addEventListener("ovim-diff-find", openSearch);
-        onCleanup(() =>
-            panel?.removeEventListener("ovim-diff-find", openSearch),
-        );
-    });
     const comments = createDiffComments({
         comments: () => props.review.comments ?? [],
         save: props.onComment,
@@ -204,12 +175,19 @@ export default function FlowDiff(props: FlowDiffProps) {
     let bridge: HTMLDivElement | undefined;
     let unifiedScroller: HTMLDivElement | undefined;
     const expectedScrolls = new WeakMap<HTMLElement, number>();
-    let pendingBracket = "";
-    let pendingGo = false;
+    const [helpOpen, setHelpOpen] = createSignal(false);
     let resizeObserver: ResizeObserver | undefined;
     const leftSections = new Map<string, HTMLElement>();
     const rightSections = new Map<string, HTMLElement>();
     const unifiedSections = new Map<string, HTMLElement>();
+    const cursor = createDiffCursor({
+        panel: () => panel,
+        scroller: () =>
+            layout() === "unified" ? unifiedScroller : rightScroller,
+        inset: stickyInset,
+        scrollTo: scrollPane,
+        onMove: cursorMoved,
+    });
 
     const sourceFiles = createMemo(() =>
         effectiveView() === "guided" && props.review.guidedFiles?.length
@@ -341,6 +319,7 @@ export default function FlowDiff(props: FlowDiffProps) {
             setActiveSectionId("");
             setActiveHunk(0);
             setView(defaultReviewView(review));
+            cursor.clear();
         }
         reviewIdentity = identity;
     });
@@ -411,12 +390,18 @@ export default function FlowDiff(props: FlowDiffProps) {
         return elementRect.top - scrollerRect.top + scroller.scrollTop;
     }
 
-    /** Room the pinned file heading takes at the top of a scroller. */
+    /** Room the pinned file heading takes at the top of a scroller. A long
+     * path wraps, so it is the heading pinned now that counts. */
     function stickyInset(scroller: HTMLElement) {
-        return (
-            scroller.querySelector<HTMLElement>(".flow-file-heading")
-                ?.offsetHeight ?? 0
-        );
+        const edge = scroller.getBoundingClientRect().top + 1;
+        let pinned: HTMLElement | undefined;
+        for (const heading of scroller.querySelectorAll<HTMLElement>(
+            ".flow-file-heading",
+        )) {
+            if (pinned && heading.getBoundingClientRect().top > edge) break;
+            pinned = heading;
+        }
+        return pinned?.offsetHeight ?? 0;
     }
 
     function setScrollTop(scroller: HTMLElement, top: number) {
@@ -429,6 +414,98 @@ export default function FlowDiff(props: FlowDiffProps) {
         if (expected === undefined) return false;
         expectedScrolls.delete(scroller);
         return Math.abs(scroller.scrollTop - expected) < 1;
+    }
+
+    /** Scrolls one pane for the keyboard and keeps the other one level. The
+     * scroll is expected, so it does not re-derive the active change. */
+    function scrollPane(scroller: HTMLElement, top: number) {
+        setScrollTop(scroller, top);
+        if (scroller !== leftScroller && scroller !== rightScroller) return;
+        const source: Side = scroller === leftScroller ? "old" : "new";
+        const other = source === "old" ? rightScroller : leftScroller;
+        if (other)
+            setScrollTop(
+                other,
+                mappedScrollTop(
+                    scroller.scrollTop,
+                    boxes(source),
+                    boxes(source === "old" ? "new" : "old"),
+                ),
+            );
+        measure();
+    }
+
+    const rowTarget = (row: HTMLElement): CommentTarget | undefined =>
+        row.dataset.sourcePath && row.dataset.sourceLine
+            ? {
+                  path: row.dataset.sourcePath,
+                  line: Number(row.dataset.sourceLine),
+                  side: row.dataset.sourceSide as Side,
+              }
+            : undefined;
+
+    const rowEntry = (row: HTMLElement) => {
+        const holder = row.closest<HTMLElement>("[data-section]");
+        return allSections().findIndex(
+            ({ file: item, section }) =>
+                item.id === holder?.dataset.fileId &&
+                section.id === holder?.dataset.section,
+        );
+    };
+
+    /** The cursor decides which file and change the review keys act on:
+     * its own change, or between two changes the nearest one. */
+    function cursorMoved(row: HTMLElement) {
+        comments.select(isCommentRow(row) ? undefined : rowTarget(row));
+        const entries = allSections();
+        const index = rowEntry(row);
+        if (index < 0) return;
+        const fileId = entries[index].file.id;
+        const isChange = (at: number) =>
+            entries[at]?.file.id === fileId &&
+            entries[at].section.kind === "change";
+        let change = index;
+        while (change >= 0 && entries[change].file.id === fileId) {
+            if (isChange(change)) break;
+            change--;
+        }
+        if (!isChange(change)) {
+            change = index;
+            while (change < entries.length && !isChange(change)) {
+                if (entries[change].file.id !== fileId) break;
+                change++;
+            }
+        }
+        setSelectedId(fileId);
+        if (!isChange(change)) return;
+        const section = entries[change].section;
+        setActiveSectionId(section.id);
+        setActiveHunk(section.hunkIndex);
+        if (section.move) setActiveMoveId(section.move.id);
+    }
+
+    /** The first changed row of a change: its first added line, or for a
+     * pure removal its first removed line. */
+    function changeRow(fileId: string, sectionId: string) {
+        const key = sectionKey(fileId, sectionId);
+        const find = (holder: HTMLElement | undefined, selector: string) =>
+            Array.from(
+                holder?.querySelectorAll<HTMLElement>(selector) ?? [],
+            ).find((row) => !row.closest(".flow-move-overlay"));
+        if (layout() === "unified") {
+            const holder = unifiedSections.get(key);
+            return (
+                find(holder, ".flow-code-line.added") ??
+                find(holder, ".flow-code-line.removed") ??
+                find(holder, ".flow-code-line")
+            );
+        }
+        return (
+            find(rightSections.get(key), ".flow-code-line.added") ??
+            find(leftSections.get(key), ".flow-code-line.removed") ??
+            find(rightSections.get(key), ".flow-code-line") ??
+            find(leftSections.get(key), ".flow-code-line")
+        );
     }
 
     function measure() {
@@ -604,25 +681,69 @@ export default function FlowDiff(props: FlowDiffProps) {
         scrollToHeading(rightScroller);
         scrollToHeading(unifiedScroller);
         measure();
+        const pane =
+            cursor
+                .row()
+                ?.closest<HTMLElement>(".flow-scroll, .flow-unified-scroll") ??
+            (layout() === "unified" ? unifiedScroller : rightScroller);
+        const first = Array.from(
+            pane?.querySelectorAll<HTMLElement>(".flow-file-group") ?? [],
+        )
+            .find((element) => element.dataset.fileId === id)
+            ?.querySelector<HTMLElement>(".flow-code-line");
+        if (first) cursor.place(first, false);
+        else cursor.clear();
+    }
+
+    function stepFile(direction: number) {
+        const files = visibleFiles();
+        if (!files.length) return;
+        const current = files.findIndex((item) => item.id === file()?.id);
+        goToFile(
+            files[(current + direction + files.length) % files.length]?.id ??
+                "",
+        );
     }
 
     function stepChange(direction: number) {
         const entries = changes();
         if (!entries.length) return;
         const current = activeChange();
+        // The active change is the one nearest the cursor. Stepping towards
+        // it from the lines around it lands on that change, not past it.
+        const row = cursor.visible();
+        const offset =
+            row !== undefined && current >= 0
+                ? rowEntry(row) -
+                  allSections().findIndex(
+                      ({ file: item, section }) =>
+                          item.id === entries[current].fileId &&
+                          section.id === entries[current].sectionId,
+                  )
+                : 0;
         const next =
-            entries[
-                ((current < 0 ? (direction > 0 ? -1 : 0) : current) +
-                    direction +
-                    entries.length) %
-                    entries.length
-            ];
+            offset * direction < 0
+                ? entries[current]
+                : entries[
+                      ((current < 0 ? (direction > 0 ? -1 : 0) : current) +
+                          direction +
+                          entries.length) %
+                          entries.length
+                  ];
         if (!next) return;
         setSelectedId(next.fileId);
         setActiveHunk(next.hunkIndex);
         setActiveSectionId(next.sectionId);
         comments.select(undefined);
-        queueMicrotask(() => goToSection(next.sectionId, true, next.fileId));
+        // The target is known now; only the scroll waits for the render.
+        const target = changeRow(next.fileId, next.sectionId);
+        if (target) cursor.place(target, false);
+        queueMicrotask(() => {
+            goToSection(next.sectionId, true, next.fileId);
+            const rendered = changeRow(next.fileId, next.sectionId);
+            if (rendered && rendered !== cursor.row())
+                cursor.place(rendered, false);
+        });
     }
 
     function changeReconstruction(next: Reconstruction) {
@@ -1009,6 +1130,41 @@ export default function FlowDiff(props: FlowDiffProps) {
         </Show>
     );
 
+    /** One group per visible file: pinned heading, note, metadata, body. */
+    const fileGroups = (body: (item: FlowDiffFile) => JSX.Element) => (
+        <For each={visibleFiles()}>
+            {(item) => (
+                <div class="flow-file-group" data-file-id={item.id}>
+                    {fileHeading(item)}
+                    {fileNote(item)}
+                    {fileMetadata(item)}
+                    <Show
+                        when={!item.binary}
+                        fallback={
+                            <div class="flow-empty compact">
+                                Binary file — no text diff to display.
+                            </div>
+                        }
+                    >
+                        <Show
+                            when={item.hunks.length}
+                            fallback={
+                                <div class="flow-empty compact">
+                                    No text changes in this
+                                    {effectiveView() === "guided"
+                                        ? " section."
+                                        : " file."}
+                                </div>
+                            }
+                        >
+                            {body(item)}
+                        </Show>
+                    </Show>
+                </div>
+            )}
+        </For>
+    );
+
     onMount(() => {
         if (typeof ResizeObserver !== "undefined")
             resizeObserver = new ResizeObserver(() => measure());
@@ -1027,76 +1183,32 @@ export default function FlowDiff(props: FlowDiffProps) {
         });
     });
 
-    createEffect(() => {
-        // A closed search bar has no query: drop highlights and match stepping.
-        const query = searchOpen() ? searchText().toLocaleLowerCase() : "";
-        const order = new Map(
-            allSections().map(({ file: item, section }, index) => [
-                sectionKey(item.id, section.id),
-                index,
-            ]),
-        );
-        const split = layout() === "split";
-        reconstruction();
-        queueMicrotask(() => {
-            const everyLine = [
-                ...(panel?.querySelectorAll<HTMLElement>(".flow-code-line") ??
-                    []),
-            ];
-            for (const line of everyLine)
-                line.classList.remove(
-                    "flow-search-match",
-                    "flow-search-current",
-                );
-            let lines = everyLine;
-            if (split) {
-                // Context lines render in both panes: search the After pane plus
-                // the Before pane's removed lines so each source line matches
-                // once, in document order (removed before added per section).
-                const rank = (line: HTMLElement) => {
-                    const section = line.closest<HTMLElement>("[data-section]");
-                    return (
-                        order.get(
-                            sectionKey(
-                                section?.dataset.fileId ?? "",
-                                section?.dataset.section ?? "",
-                            ),
-                        ) ?? 0
-                    );
-                };
-                const inOld = (line: HTMLElement) =>
-                    line.closest(".flow-scroll.old") !== null &&
-                    line.closest(".flow-move-overlay") === null;
-                lines = lines
-                    .filter(
-                        (line) =>
-                            !inOld(line) || line.classList.contains("removed"),
-                    )
-                    .map((line, index) => ({ line, index }))
-                    .sort(
-                        (a, b) =>
-                            rank(a.line) - rank(b.line) ||
-                            Number(!inOld(a.line)) - Number(!inOld(b.line)) ||
-                            a.index - b.index,
-                    )
-                    .map(({ line }) => line);
-            }
-            searchMatches = query
-                ? lines.filter((line) =>
-                      line
-                          .querySelector(".flow-line-text")
-                          ?.textContent?.toLocaleLowerCase()
-                          .includes(query),
-                  )
-                : [];
-            for (const line of searchMatches)
-                line.classList.add("flow-search-match");
-            setSearchCount(searchMatches.length);
-            selectSearchMatch(0);
-        });
+    const search = createDiffSearch({
+        panel: () => panel,
+        order: () =>
+            new Map(
+                allSections().map(({ file: item, section }, index) => [
+                    sectionKey(item.id, section.id),
+                    index,
+                ]),
+            ),
+        sectionKey,
+        split: () => layout() === "split",
+        track: reconstruction,
     });
 
     const openCurrentChange = () => {
+        const row = cursor.visible();
+        if (row && isCommentRow(row)) {
+            const saved = cursorComment();
+            if (saved) comments.begin(saved, saved.before, saved);
+            return;
+        }
+        const target = row && rowTarget(row);
+        if (target) {
+            props.onOpenSource?.(target.path, target.line, target.side);
+            return;
+        }
         const currentFile = file();
         const activeSection = sections().find(
             (section) => section.id === activeSectionId(),
@@ -1122,9 +1234,13 @@ export default function FlowDiff(props: FlowDiffProps) {
             );
     };
 
-    /** Where `o`/`O` comments: the clicked line if it is inside the active
-     * change, otherwise that change's first added line (as openCurrentChange). */
+    /** Where `o`/`O` comments: the cursor line while it is in view, otherwise
+     * the active change's first added line (as openCurrentChange). */
     const defaultCommentTarget = (): CommentTarget | undefined => {
+        const cursorRow = cursor.visible();
+        const atCursor =
+            cursorRow && !isCommentRow(cursorRow) && rowTarget(cursorRow);
+        if (atCursor) return atCursor;
         const currentFile = file();
         const section = sections().find(
             (item) => item.id === activeSectionId(),
@@ -1204,56 +1320,29 @@ export default function FlowDiff(props: FlowDiffProps) {
         }
     };
 
-    const keydown: JSX.EventHandlerUnion<HTMLElement, KeyboardEvent> = (
-        event,
-    ) => {
-        if (
-            event.target instanceof HTMLInputElement ||
-            event.target instanceof HTMLTextAreaElement ||
-            event.isComposing
-        )
-            return;
-        if (
-            event.key === "/" ||
-            ((event.metaKey || event.ctrlKey) &&
-                event.key.toLowerCase() === "f")
-        ) {
-            event.preventDefault();
-            openSearch();
-            return;
-        }
-        if (event.key === "Escape" && searchOpen()) {
-            event.preventDefault();
-            setSearchOpen(false);
-            panel?.focus();
-            return;
-        }
-        if (
-            (event.key === "n" || event.key === "N") &&
-            searchOpen() &&
-            searchText()
-        ) {
-            event.preventDefault();
-            stepSearch(event.key === "N" ? -1 : 1);
-            return;
-        }
-        if (event.target instanceof HTMLSelectElement) return;
-        // Native controls (including the unplaced-comments <summary>) own
-        // Enter/Space: activating them must not be swallowed by review keys.
-        if (
-            (event.key === "Enter" || event.key === " ") &&
-            event.target instanceof Element &&
-            event.target.closest("summary, button, a[href], [role='button']")
-        )
-            return;
-        if (event.metaKey || event.ctrlKey || event.altKey) return;
-        if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
-            event.preventDefault();
-            stepChange(event.key === "ArrowRight" ? 1 : -1);
-            return;
-        }
-        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-            event.preventDefault();
+    /** The file and section of the cursor row, while it is in view. */
+    const cursorEntry = () => {
+        const row = cursor.visible();
+        return row ? allSections()[rowEntry(row)] : undefined;
+    };
+    /** The comment the cursor is on, if it is on one. */
+    const cursorComment = () => {
+        const row = cursor.visible();
+        if (!row || !isCommentRow(row)) return undefined;
+        const id = Number(row.dataset.commentId);
+        return props.review.comments?.find((comment) => comment.id === id);
+    };
+    const keydown = createDiffKeymap({
+        cursor,
+        search,
+        help: {
+            isOpen: helpOpen,
+            toggle: () => setHelpOpen((open) => !open),
+            close: () => setHelpOpen(false),
+        },
+        stepChange,
+        stepFile,
+        scrollView(event, pixels) {
             const scroller =
                 event.target instanceof Element
                     ? event.target.closest<HTMLElement>(
@@ -1263,128 +1352,110 @@ export default function FlowDiff(props: FlowDiffProps) {
             const target =
                 scroller ??
                 (layout() === "unified" ? unifiedScroller : rightScroller);
-            target?.scrollBy?.({ top: event.key === "ArrowDown" ? 48 : -48 });
-            return;
-        }
-        if ((event.key === "o" || event.key === "O") && props.onComment) {
-            event.preventDefault();
-            const target = defaultCommentTarget();
-            if (target) comments.begin(target, event.key === "O");
-            return;
-        }
-        if (event.key === "g") {
-            pendingGo = true;
-            return;
-        }
-        if (pendingGo && event.key === "d") {
-            pendingGo = false;
-            pendingBracket = "";
-            event.preventDefault();
-            gotoDefinition();
-            return;
-        }
-        const openSource =
-            event.key === "Enter" || (pendingGo && event.key === "f");
-        pendingGo = false;
-        if (openSource) {
-            event.preventDefault();
-            pendingBracket = "";
-            openCurrentChange();
-            return;
-        }
-        if (event.key === "[" || event.key === "]") {
-            pendingBracket = event.key;
-            return;
-        }
-        if (pendingBracket && (event.key === "c" || event.key === "f")) {
-            event.preventDefault();
-            if (event.key === "c") stepChange(pendingBracket === "]" ? 1 : -1);
-            else {
-                const current = visibleFiles().findIndex(
-                    (item) => item.id === file()?.id,
-                );
-                const next =
-                    (current +
-                        (pendingBracket === "]" ? 1 : -1) +
-                        visibleFiles().length) %
-                    visibleFiles().length;
-                goToFile(visibleFiles()[next]?.id ?? "");
-            }
-            pendingBracket = "";
-            return;
-        }
-        pendingBracket = "";
-        if (event.key === "F7" || event.key === "n") {
-            event.preventDefault();
-            stepChange(1);
-            return;
-        }
-        if (event.key === "N") {
-            event.preventDefault();
-            stepChange(-1);
-            return;
-        }
-        if (event.key === "K" || event.key === "J") {
-            event.preventDefault();
-            const item = file();
+            target?.scrollBy?.({ top: pixels });
+        },
+        scrollSideways(pixels) {
+            const scroller =
+                cursor
+                    .row()
+                    ?.closest<HTMLElement>(
+                        ".flow-scroll, .flow-unified-scroll",
+                    ) ??
+                (layout() === "unified" ? unifiedScroller : rightScroller);
+            if (scroller) scroller.scrollLeft += pixels;
+        },
+        focusPane(side) {
+            if (layout() === "split")
+                cursor.jumpTo(side === "old" ? leftScroller : rightScroller);
+        },
+        get comment() {
+            return props.onComment
+                ? (before: boolean) => {
+                      const saved = cursorComment();
+                      if (saved) {
+                          comments.begin(saved, saved.before, saved);
+                          return;
+                      }
+                      const target = defaultCommentTarget();
+                      if (target) comments.begin(target, before);
+                  }
+                : undefined;
+        },
+        deleteComment() {
+            const saved = cursorComment();
+            if (!saved || !props.onAction) return false;
+            props.onAction(`remove_comment:${saved.id}`);
+            return true;
+        },
+        openSource: openCurrentChange,
+        gotoDefinition,
+        expandContext(up) {
+            const entry = cursorEntry();
+            const item = entry?.file ?? file();
             const section =
-                sections().find((s) => s.id === activeSectionId()) ||
+                entry?.section ??
+                sections().find((s) => s.id === activeSectionId()) ??
                 sections().find((s) => s.kind === "change");
-            if (item && section)
-                expandContext(item, section, event.key === "K");
-            return;
-        }
-        if (event.key === "x" && file() && props.onAction) {
-            event.preventDefault();
-            checkItem(file()!);
-            return;
-        }
-        if (event.key === "X" && props.onAction) {
-            event.preventDefault();
-            props.onAction("show_checked");
-            return;
-        }
-        if (event.key === "w") {
-            event.preventDefault();
-            setHideEqual((value) => !value);
-            return;
-        }
-        if (event.key === "a" && hasNotes()) {
-            event.preventDefault();
-            setShowNotes((visible) => !visible);
-            return;
-        }
-        if (event.key === "s") {
-            event.preventDefault();
-            switchLayout(layout() === "split" ? "unified" : "split");
-            return;
-        }
-        if ((event.key === "q" || event.key === "r") && props.onAction) {
-            event.preventDefault();
-            props.onAction(event.key);
-            return;
-        }
-        if (event.key === "j" || event.key === "k") {
-            event.preventDefault();
-            const step = event.key === "j" ? 22 : -22;
-            const localScroller =
-                event.target instanceof Element
-                    ? event.target.closest<HTMLElement>(".flow-move-scroll")
-                    : null;
-            if (localScroller) localScroller.scrollTop += step;
-            else if (layout() === "unified" && unifiedScroller)
-                unifiedScroller.scrollTop += step;
-            else if (leftScroller) {
-                leftScroller.scrollTop += step;
-                syncScroll("old");
-            }
-            return;
-        }
-        if ((event.key === ":" || event.key === " ") && props.onCoreKey) {
-            event.preventDefault();
-            props.onCoreKey(event.key);
-        }
+            if (item && section) expandContext(item, section, up);
+        },
+        get check() {
+            const item = cursorEntry()?.file ?? file();
+            return props.onAction && item ? () => checkItem(item) : undefined;
+        },
+        get showChecked() {
+            return props.onAction
+                ? () => props.onAction!("show_checked")
+                : undefined;
+        },
+        toggleEqual: () => setHideEqual((value) => !value),
+        get toggleNotes() {
+            return hasNotes()
+                ? () => setShowNotes((visible) => !visible)
+                : undefined;
+        },
+        toggleLayout: () =>
+            switchLayout(layout() === "split" ? "unified" : "split"),
+        get overlay() {
+            const mode = props.review.overlay?.mode;
+            return mode && props.onAction
+                ? (saved: boolean) =>
+                      props.onAction!(
+                          mode === "saved"
+                              ? "return_to_live_diff"
+                              : saved || mode === "stale"
+                                ? "open_saved_overlay"
+                                : "toggle_overlay",
+                      )
+                : undefined;
+        },
+        get close() {
+            return props.onAction ? () => props.onAction!("q") : undefined;
+        },
+        get refresh() {
+            return props.onAction ? () => props.onAction!("r") : undefined;
+        },
+        get coreKey() {
+            return props.onCoreKey;
+        },
+    });
+    /** A clicked row becomes the cursor row. */
+    const placeCursorAt: JSX.EventHandler<HTMLElement, MouseEvent> = (
+        event,
+    ) => {
+        const row =
+            event.target instanceof Element
+                ? event.target.closest<HTMLElement>(
+                      ".flow-code-line, .flow-user-comment",
+                  )
+                : null;
+        if (row) cursor.place(row, false);
     };
+    createEffect(() => {
+        layout();
+        allSections();
+        props.review.comments;
+        queueMicrotask(() => cursor.refresh());
+    });
 
     return (
         <section
@@ -1394,6 +1465,7 @@ export default function FlowDiff(props: FlowDiffProps) {
             tabindex={0}
             data-gui-native-control
             onKeyDown={keydown}
+            onClick={placeCursorAt}
         >
             <Show when={navigationMessage()}>
                 <div role="status" class="flow-navigation-message">
@@ -1501,9 +1573,18 @@ export default function FlowDiff(props: FlowDiffProps) {
                               ? "file"
                               : "files"}
                     </span>
-                    <span class="flow-navigation-hint">
-                        ↑↓ scroll · ←→ changes
-                    </span>
+                    <button
+                        type="button"
+                        class="flow-navigation-hint"
+                        aria-expanded={helpOpen()}
+                        title="Show every review key (?)"
+                        onClick={() => {
+                            setHelpOpen((open) => !open);
+                            panel?.focus();
+                        }}
+                    >
+                        j k move · ←→ changes · ? keys
+                    </button>
                     <div class="flow-hunk-nav" aria-label="Change navigation">
                         <button
                             type="button"
@@ -1608,63 +1689,21 @@ export default function FlowDiff(props: FlowDiffProps) {
                     </Show>
                 </div>
             </header>
-            <Show when={searchOpen()}>
-                <div class="flow-search" role="search" aria-label="Search diff">
-                    <input
-                        ref={searchInput}
-                        type="search"
-                        aria-label="Find in diff"
-                        placeholder="Find in diff"
-                        value={searchText()}
-                        onInput={(event) =>
-                            setSearchText(event.currentTarget.value)
-                        }
-                        onKeyDown={(event) => {
-                            event.stopPropagation();
-                            if (event.key === "Enter") {
-                                event.preventDefault();
-                                stepSearch(event.shiftKey ? -1 : 1);
-                            }
-                            if (event.key === "Escape") {
-                                event.preventDefault();
-                                setSearchOpen(false);
-                                panel?.focus();
-                            }
-                        }}
-                    />
-                    <span role="status">
-                        {searchText()
-                            ? `${searchIndex() + 1} / ${searchCount()} matching lines`
-                            : "Type to search"}
-                    </span>
-                    <button
-                        type="button"
-                        aria-label="Previous search match"
-                        disabled={!searchCount()}
-                        onClick={() => stepSearch(-1)}
-                    >
-                        ↑
-                    </button>
-                    <button
-                        type="button"
-                        aria-label="Next search match"
-                        disabled={!searchCount()}
-                        onClick={() => stepSearch(1)}
-                    >
-                        ↓
-                    </button>
-                    <button
-                        type="button"
-                        aria-label="Close search"
-                        onClick={() => {
-                            setSearchOpen(false);
-                            panel?.focus();
-                        }}
-                    >
-                        ×
-                    </button>
-                </div>
+            <Show when={helpOpen()}>
+                <DiffKeyReference
+                    comments={Boolean(props.onComment)}
+                    actions={Boolean(props.onAction)}
+                    notes={hasNotes()}
+                    overlay={Boolean(props.review.overlay && props.onAction)}
+                    split={layout() === "split"}
+                    editor={Boolean(props.onCoreKey)}
+                    onClose={() => {
+                        setHelpOpen(false);
+                        panel?.focus();
+                    }}
+                />
             </Show>
+            <search.Bar />
             <Show when={exportMessage()}>
                 <div
                     class="flow-export-status"
@@ -1798,197 +1837,118 @@ export default function FlowDiff(props: FlowDiffProps) {
                             aria-label="Unified changes"
                             tabindex={0}
                         >
-                            <For each={visibleFiles()}>
-                                {(item) => (
-                                    <div
-                                        class="flow-file-group"
-                                        data-file-id={item.id}
-                                    >
-                                        {fileHeading(item)}
-                                        {fileNote(item)}
-                                        {fileMetadata(item)}
-                                        <Show
-                                            when={!item.binary}
-                                            fallback={
-                                                <div class="flow-empty compact">
-                                                    Binary file — no text diff
-                                                    to display.
-                                                </div>
+                            {fileGroups((item) => (
+                                <For
+                                    each={combineUnifiedSections(
+                                        fileSections(item),
+                                    )}
+                                >
+                                    {(section) => (
+                                        <div
+                                            class={`flow-unified-section ${section.kind}`}
+                                            data-file-id={item.id}
+                                            data-section={section.id}
+                                            data-active={
+                                                item.id === file()?.id &&
+                                                section.id === activeSectionId()
+                                            }
+                                            ref={(element) =>
+                                                unifiedSections.set(
+                                                    sectionKey(
+                                                        item.id,
+                                                        section.id,
+                                                    ),
+                                                    element,
+                                                )
                                             }
                                         >
+                                            {contextControls(item, section)}
+                                            <Show when={section.kind === "gap"}>
+                                                {gapView(item, section)}
+                                            </Show>
                                             <Show
-                                                when={item.hunks.length}
-                                                fallback={
-                                                    <div class="flow-empty compact">
-                                                        No text changes in this
-                                                        {effectiveView() ===
-                                                        "guided"
-                                                            ? " section."
-                                                            : " file."}
-                                                    </div>
+                                                when={section.kind === "change"}
+                                            >
+                                                <div class="flow-unified-heading">
+                                                    Change{" "}
+                                                    {changes().findIndex(
+                                                        (change) =>
+                                                            change.fileId ===
+                                                                item.id &&
+                                                            change.sectionId ===
+                                                                section.id,
+                                                    ) + 1}
+                                                </div>
+                                            </Show>
+                                            <For
+                                                each={unifiedLeftLines(
+                                                    item,
+                                                    section,
+                                                )}
+                                            >
+                                                {(line, index) =>
+                                                    unifiedLine(
+                                                        line,
+                                                        "old",
+                                                        item,
+                                                        section.move &&
+                                                            reconstruction() ===
+                                                                "new"
+                                                            ? pairedMoveLine(
+                                                                  section.move,
+                                                                  line,
+                                                                  "old",
+                                                              )
+                                                            : sectionPairing(
+                                                                  section.left,
+                                                                  section.right,
+                                                              ).left[index()],
+                                                    )
+                                                }
+                                            </For>
+                                            <For each={section.right}>
+                                                {(line, index) =>
+                                                    unifiedLine(
+                                                        line,
+                                                        "new",
+                                                        item,
+                                                        section.move &&
+                                                            reconstruction() ===
+                                                                "old"
+                                                            ? pairedMoveLine(
+                                                                  section.move,
+                                                                  line,
+                                                                  "new",
+                                                              )
+                                                            : sectionPairing(
+                                                                  section.left,
+                                                                  section.right,
+                                                              ).right[index()],
+                                                    )
+                                                }
+                                            </For>
+                                            <Show
+                                                when={
+                                                    section.move &&
+                                                    effectiveView() === "files"
                                                 }
                                             >
-                                                <For
-                                                    each={combineUnifiedSections(
-                                                        fileSections(item),
-                                                    )}
-                                                >
-                                                    {(section) => (
-                                                        <div
-                                                            class={`flow-unified-section ${section.kind}`}
-                                                            data-file-id={
-                                                                item.id
-                                                            }
-                                                            data-section={
-                                                                section.id
-                                                            }
-                                                            data-active={
-                                                                item.id ===
-                                                                    file()
-                                                                        ?.id &&
-                                                                section.id ===
-                                                                    activeSectionId()
-                                                            }
-                                                            ref={(element) =>
-                                                                unifiedSections.set(
-                                                                    sectionKey(
-                                                                        item.id,
-                                                                        section.id,
-                                                                    ),
-                                                                    element,
-                                                                )
-                                                            }
-                                                        >
-                                                            {contextControls(
-                                                                item,
-                                                                section,
-                                                            )}
-                                                            <Show
-                                                                when={
-                                                                    section.kind ===
-                                                                    "gap"
-                                                                }
-                                                            >
-                                                                {gapView(
-                                                                    item,
-                                                                    section,
-                                                                )}
-                                                            </Show>
-                                                            <Show
-                                                                when={
-                                                                    section.kind ===
-                                                                    "change"
-                                                                }
-                                                            >
-                                                                <div class="flow-unified-heading">
-                                                                    Change{" "}
-                                                                    {changes().findIndex(
-                                                                        (
-                                                                            change,
-                                                                        ) =>
-                                                                            change.fileId ===
-                                                                                item.id &&
-                                                                            change.sectionId ===
-                                                                                section.id,
-                                                                    ) + 1}
-                                                                </div>
-                                                            </Show>
-                                                            <For
-                                                                each={unifiedLeftLines(
-                                                                    item,
-                                                                    section,
-                                                                )}
-                                                            >
-                                                                {(
-                                                                    line,
-                                                                    index,
-                                                                ) =>
-                                                                    unifiedLine(
-                                                                        line,
-                                                                        "old",
-                                                                        item,
-                                                                        section.move &&
-                                                                            reconstruction() ===
-                                                                                "new"
-                                                                            ? pairedMoveLine(
-                                                                                  section.move,
-                                                                                  line,
-                                                                                  "old",
-                                                                              )
-                                                                            : sectionPairing(
-                                                                                  section.left,
-                                                                                  section.right,
-                                                                              )
-                                                                                  .left[
-                                                                                  index()
-                                                                              ],
-                                                                    )
-                                                                }
-                                                            </For>
-                                                            <For
-                                                                each={
-                                                                    section.right
-                                                                }
-                                                            >
-                                                                {(
-                                                                    line,
-                                                                    index,
-                                                                ) =>
-                                                                    unifiedLine(
-                                                                        line,
-                                                                        "new",
-                                                                        item,
-                                                                        section.move &&
-                                                                            reconstruction() ===
-                                                                                "old"
-                                                                            ? pairedMoveLine(
-                                                                                  section.move,
-                                                                                  line,
-                                                                                  "new",
-                                                                              )
-                                                                            : sectionPairing(
-                                                                                  section.left,
-                                                                                  section.right,
-                                                                              )
-                                                                                  .right[
-                                                                                  index()
-                                                                              ],
-                                                                    )
-                                                                }
-                                                            </For>
-                                                            <Show
-                                                                when={
-                                                                    section.move &&
-                                                                    effectiveView() ===
-                                                                        "files"
-                                                                }
-                                                            >
-                                                                <MoveOverlay
-                                                                    comments={
-                                                                        comments
-                                                                    }
-                                                                    hideEqual={hideEqual()}
-                                                                    move={
-                                                                        section.move!
-                                                                    }
-                                                                    reconstruction={reconstruction()}
-                                                                    file={item}
-                                                                    syntax={
-                                                                        props.syntax
-                                                                    }
-                                                                    onOpenSource={
-                                                                        props.onOpenSource
-                                                                    }
-                                                                />
-                                                            </Show>
-                                                        </div>
-                                                    )}
-                                                </For>
+                                                <MoveOverlay
+                                                    comments={comments}
+                                                    hideEqual={hideEqual()}
+                                                    move={section.move!}
+                                                    reconstruction={reconstruction()}
+                                                    file={item}
+                                                    syntax={props.syntax}
+                                                    onOpenSource={
+                                                        props.onOpenSource
+                                                    }
+                                                />
                                             </Show>
-                                        </Show>
-                                    </div>
-                                )}
-                            </For>
+                                        </div>
+                                    )}
+                                </For>
+                            ))}
                         </div>
                     }
                 >
@@ -2010,50 +1970,13 @@ export default function FlowDiff(props: FlowDiffProps) {
                             aria-label="Before changes"
                             tabindex={0}
                         >
-                            <For each={visibleFiles()}>
-                                {(item) => (
-                                    <div
-                                        class="flow-file-group"
-                                        data-file-id={item.id}
-                                    >
-                                        {fileHeading(item)}
-                                        {fileNote(item)}
-                                        {fileMetadata(item)}
-                                        <Show
-                                            when={!item.binary}
-                                            fallback={
-                                                <div class="flow-empty compact">
-                                                    Binary file — no text diff
-                                                    to display.
-                                                </div>
-                                            }
-                                        >
-                                            <Show
-                                                when={item.hunks.length}
-                                                fallback={
-                                                    <div class="flow-empty compact">
-                                                        No text changes in this
-                                                        {effectiveView() ===
-                                                        "guided"
-                                                            ? " section."
-                                                            : " file."}
-                                                    </div>
-                                                }
-                                            >
-                                                <For each={fileSections(item)}>
-                                                    {(section) =>
-                                                        sectionView(
-                                                            section,
-                                                            "old",
-                                                            item,
-                                                        )
-                                                    }
-                                                </For>
-                                            </Show>
-                                        </Show>
-                                    </div>
-                                )}
-                            </For>
+                            {fileGroups((item) => (
+                                <For each={fileSections(item)}>
+                                    {(section) =>
+                                        sectionView(section, "old", item)
+                                    }
+                                </For>
+                            ))}
                         </div>
                         <div
                             class="flow-bridge"
@@ -2092,50 +2015,13 @@ export default function FlowDiff(props: FlowDiffProps) {
                             aria-label="After changes"
                             tabindex={0}
                         >
-                            <For each={visibleFiles()}>
-                                {(item) => (
-                                    <div
-                                        class="flow-file-group"
-                                        data-file-id={item.id}
-                                    >
-                                        {fileHeading(item)}
-                                        {fileNote(item)}
-                                        {fileMetadata(item)}
-                                        <Show
-                                            when={!item.binary}
-                                            fallback={
-                                                <div class="flow-empty compact">
-                                                    Binary file — no text diff
-                                                    to display.
-                                                </div>
-                                            }
-                                        >
-                                            <Show
-                                                when={item.hunks.length}
-                                                fallback={
-                                                    <div class="flow-empty compact">
-                                                        No text changes in this
-                                                        {effectiveView() ===
-                                                        "guided"
-                                                            ? " section."
-                                                            : " file."}
-                                                    </div>
-                                                }
-                                            >
-                                                <For each={fileSections(item)}>
-                                                    {(section) =>
-                                                        sectionView(
-                                                            section,
-                                                            "new",
-                                                            item,
-                                                        )
-                                                    }
-                                                </For>
-                                            </Show>
-                                        </Show>
-                                    </div>
-                                )}
-                            </For>
+                            {fileGroups((item) => (
+                                <For each={fileSections(item)}>
+                                    {(section) =>
+                                        sectionView(section, "new", item)
+                                    }
+                                </For>
+                            ))}
                         </div>
                     </div>
                 </Show>

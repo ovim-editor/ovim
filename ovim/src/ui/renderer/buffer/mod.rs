@@ -11,6 +11,7 @@ mod indexed;
 mod lenses;
 mod overlays;
 mod rows;
+mod sticky;
 #[cfg(test)]
 mod tests;
 
@@ -150,6 +151,7 @@ pub fn render_buffer(
         .code_lens_targets
         .borrow_mut()
         .extend(lens_targets);
+    sticky::render_sticky_heading(frame, &ctx, layout.buffer_area);
     if let Some(rail) = layout.scrollbar_area {
         let (total, top) = ctx.scrollbar_extent();
         render_diff_scrollbar(frame, rail, total, top, theme);

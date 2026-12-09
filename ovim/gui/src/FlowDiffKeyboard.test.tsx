@@ -96,6 +96,23 @@ describe("diff comment target (o / O)", () => {
         const ui = render(() => (
             <FlowDiff review={review} onComment={vi.fn()} />
         ));
+        // The line below the first change: the next change is the second.
+        fireEvent.click(
+            ui.container.querySelector(
+                '.flow-scroll.new [data-source-side="new"][data-source-line="3"]',
+            )!,
+        );
+        fireEvent.keyDown(panelOf(ui), { key: "]" });
+        fireEvent.keyDown(panelOf(ui), { key: "c" });
+        fireEvent.keyDown(panelOf(ui), { key: "o" });
+        expect(editorLabel(ui)).toBe("Comment below src/a.ts:30");
+        ui.unmount();
+    });
+
+    it("]c from the lines above the first change lands on that change", () => {
+        const ui = render(() => (
+            <FlowDiff review={review} onComment={vi.fn()} />
+        ));
         fireEvent.click(
             ui.container.querySelector(
                 '.flow-scroll.new [data-source-side="new"][data-source-line="1"]',
@@ -104,7 +121,7 @@ describe("diff comment target (o / O)", () => {
         fireEvent.keyDown(panelOf(ui), { key: "]" });
         fireEvent.keyDown(panelOf(ui), { key: "c" });
         fireEvent.keyDown(panelOf(ui), { key: "o" });
-        expect(editorLabel(ui)).toBe("Comment below src/a.ts:30");
+        expect(editorLabel(ui)).toBe("Comment below src/a.ts:2");
         ui.unmount();
     });
 
@@ -123,7 +140,7 @@ describe("diff comment target (o / O)", () => {
         ui.unmount();
     });
 
-    it("ignores a selection outside the active change but honors one inside it", () => {
+    it("comments on a clicked context line: the click moved the cursor there", () => {
         const ui = render(() => (
             <FlowDiff review={review} onComment={vi.fn()} />
         ));
@@ -134,7 +151,7 @@ describe("diff comment target (o / O)", () => {
             )!,
         );
         fireEvent.keyDown(panelOf(ui), { key: "O" });
-        expect(editorLabel(ui)).toBe("Comment above src/a.ts:2");
+        expect(editorLabel(ui)).toBe("Comment above src/a.ts:31");
         ui.unmount();
     });
 });

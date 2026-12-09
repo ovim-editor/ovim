@@ -182,7 +182,7 @@ pub use completion_accept::CompletionAcceptMode;
 pub use debug_integration::{BreakpointExtra, BreakpointMarker};
 pub use diff_review::{
     DiffComment, DiffCommentsAttachment, DiffLayout, DiffOverlayViewState, DiffReviewState,
-    PendingGitFetch, DIFF_REVIEW_TITLE_PREFIX,
+    PendingGitFetch, StickyHeading, DIFF_REVIEW_TITLE_PREFIX,
 };
 pub use editing_state::{EditingState, PendingChangeRepeat};
 pub(crate) use execution::Nesting;

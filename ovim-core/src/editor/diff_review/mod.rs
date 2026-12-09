@@ -25,6 +25,8 @@ mod comments;
 pub use comments::{DiffComment, DiffCommentsAttachment};
 mod highlight;
 mod render;
+mod sticky;
+pub use sticky::StickyHeading;
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -51,6 +53,8 @@ pub struct DiffReviewState {
     comment_draft: Option<comments::CommentDraft>,
     next_comment_id: u64,
     item_rows: Vec<Option<String>>,
+    /// First row of every file or section, for the pinned heading.
+    item_starts: Vec<usize>,
     pub checked_items: std::collections::BTreeSet<String>,
     pub show_checked: bool,
     /// The read-only buffer showing the patch.
@@ -626,6 +630,7 @@ impl Editor {
             comment_draft: None,
             next_comment_id: 1,
             item_rows: Vec::new(),
+            item_starts: Vec::new(),
             checked_items: Default::default(),
             show_checked: false,
             buffer_id,
@@ -738,6 +743,7 @@ impl Editor {
             comment_draft: None,
             next_comment_id: 1,
             item_rows: Vec::new(),
+            item_starts: Vec::new(),
             checked_items: Default::default(),
             show_checked: false,
             buffer_id,
@@ -1720,6 +1726,8 @@ impl Editor {
         );
         comments::insert_comments(state, &mut rendered);
         state.item_rows = rendered.item_rows.clone();
+        state.item_starts =
+            sticky::item_starts(&state.item_rows, &state.comment_rows, &rendered.stat_rows);
         self.buffers[index].replace_content(&rendered.text);
         self.buffers[index].set_forced_highlights(rendered.highlights);
         let state = self.ui_panels.diff_review.as_mut().expect("review state");

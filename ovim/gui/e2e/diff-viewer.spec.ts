@@ -833,7 +833,8 @@ test("native diff controls carry the pane and buffer identity", async ({
     );
     await setup(page);
     await expect(page.locator(".flow-diff")).toBeFocused();
-    await page.keyboard.press("j");
+    // The arrows scroll the view; j and k move the cursor inside it.
+    await page.keyboard.press("ArrowDown");
     await expect
         .poll(() =>
             page

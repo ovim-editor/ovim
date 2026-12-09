@@ -1,4 +1,5 @@
 import { createSignal, For, Show, type JSX } from "solid-js";
+import { chordKey } from "./guiInput";
 import type { GuiDiffComment } from "./types";
 
 // macOS turns Ctrl+Enter into its context-menu shortcut, so it names Command.
@@ -155,6 +156,18 @@ export function CommentedLine(props: {
                         ) {
                             e.preventDefault();
                             void context!.save();
+                        } else if (
+                            chordKey(e).toLowerCase() === "c" &&
+                            e.ctrlKey &&
+                            !e.shiftKey &&
+                            !e.metaKey &&
+                            !e.altKey &&
+                            // Off macOS, Ctrl+C copies a selection.
+                            e.currentTarget.selectionStart ===
+                                e.currentTarget.selectionEnd
+                        ) {
+                            e.preventDefault();
+                            context!.cancel();
                         }
                     }}
                     disabled={context!.saving()}
@@ -164,7 +177,10 @@ export function CommentedLine(props: {
                     <p role="alert">{context!.error()}</p>
                 </Show>
                 <div class="flow-comment-actions">
-                    <span>Esc or {saveShortcut} saves · Enter adds a line</span>
+                    <span>
+                        Esc or {saveShortcut} saves · Ctrl+C cancels · Enter
+                        adds a line
+                    </span>
                     <button
                         type="button"
                         disabled={context!.saving()}
@@ -190,6 +206,7 @@ export function CommentedLine(props: {
                     <Show when={context?.draft()?.id !== comment.id}>
                         <div
                             class="flow-user-comment"
+                            data-comment-id={comment.id}
                             aria-label={`Comment on ${comment.path}:${comment.line}`}
                         >
                             <span class="flow-comment-label">

@@ -351,6 +351,28 @@ fn check_concealed_link_click(editor: &Editor, screen_col: u16, screen_row: u16)
 }
 
 /// Returns the buffer line if the click lands in the blame column area.
+/// The heading line and the column within it, for a click on the heading the
+/// diff review pins over the first row of its window.
+fn pinned_heading_click(
+    editor: &Editor,
+    screen_col: u16,
+    screen_row: u16,
+) -> Option<(usize, usize)> {
+    let area = editor.render_cache.last_buffer_area?;
+    if screen_row != area.y || screen_col < area.x || screen_col >= area.x + area.width {
+        return None;
+    }
+    if !editor.is_diff_review_buffer() {
+        return None;
+    }
+    let heading = editor.diff_review()?.pinned_heading(
+        editor.scroll_offset(),
+        editor.buffer().cursor().line(),
+        area.height as usize,
+    )?;
+    Some((heading.line, (screen_col - area.x) as usize))
+}
+
 fn is_blame_click(editor: &Editor, screen_col: u16, screen_row: u16) -> Option<usize> {
     let area = editor.render_cache.last_buffer_area?;
     let blame_width = editor.render_cache.last_blame_width;
@@ -734,6 +756,14 @@ fn handle_left_click(editor: &mut Editor, col: u16, row: u16) -> Result<Option<S
     // Exit visual mode if active
     if matches!(mode, Mode::Visual | Mode::VisualLine | Mode::VisualBlock) {
         editor.set_mode(Mode::Normal);
+    }
+
+    // The diff review's pinned heading covers the first row, so a click on
+    // its checkbox belongs to the heading, not to the line underneath.
+    if let Some((line, heading_col)) = pinned_heading_click(editor, col, row) {
+        if editor.diff_review_click(line, heading_col) {
+            return Ok(None);
+        }
     }
 
     // Check concealed markdown link click → open URL

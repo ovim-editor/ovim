@@ -1,4 +1,5 @@
 .flow-diff {
+    position: relative;
     container-type: inline-size;
     width: 100%;
     height: 100%;
@@ -64,10 +65,21 @@
     min-width: 0;
 }
 
-.flow-navigation-hint {
+.flow-diff button.flow-navigation-hint {
+    padding: 3px 6px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-2);
+    background: transparent;
     color: var(--text-secondary);
     font: 10px var(--editor-font);
     white-space: nowrap;
+    cursor: pointer;
+}
+
+.flow-diff button.flow-navigation-hint:hover,
+.flow-diff button.flow-navigation-hint[aria-expanded="true"] {
+    border-color: var(--border);
+    color: var(--text-primary);
 }
 
 .flow-file-count {
@@ -992,4 +1004,110 @@
 .flow-clear-comments:hover {
     color: var(--text-primary);
     background: var(--surface-1);
+}
+
+/* The keyboard cursor. A tint over the row's own added/removed colour, and a
+ * bar on its leading edge; dimmed while the review does not have focus. */
+.flow-code-line.flow-cursor-row {
+    background-image: linear-gradient(
+        color-mix(in srgb, var(--accent) 16%, transparent),
+        color-mix(in srgb, var(--accent) 16%, transparent)
+    );
+    box-shadow: inset 2px 0 var(--accent);
+}
+
+.flow-user-comment.flow-cursor-row {
+    outline: 1px solid var(--accent);
+    outline-offset: 1px;
+}
+
+.flow-diff:not(:focus-within) .flow-code-line.flow-cursor-row {
+    background-image: linear-gradient(
+        color-mix(in srgb, var(--text-secondary) 9%, transparent),
+        color-mix(in srgb, var(--text-secondary) 9%, transparent)
+    );
+    box-shadow: inset 2px 0 var(--border);
+}
+
+.flow-diff:not(:focus-within) .flow-user-comment.flow-cursor-row {
+    outline-color: var(--border);
+}
+
+.flow-keys {
+    position: absolute;
+    top: 50px;
+    right: 12px;
+    z-index: var(--layer-popover);
+    box-sizing: border-box;
+    width: min(680px, calc(100% - 24px));
+    max-height: calc(100% - 62px);
+    overflow: auto;
+    padding: 10px 14px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-3);
+    background: var(--surface-1);
+    box-shadow: var(--shadow-popover);
+    color: var(--text-primary);
+}
+
+.flow-keys header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 6px;
+}
+
+.flow-keys header button {
+    padding: 0 6px;
+    border: 0;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 15px;
+    cursor: pointer;
+}
+
+.flow-keys header button:hover {
+    color: var(--text-primary);
+}
+
+.flow-keys-groups {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 4px 24px;
+}
+
+.flow-keys h3 {
+    margin: 8px 0 4px;
+    color: var(--text-secondary);
+    font-size: 10px;
+    font-weight: 650;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+
+.flow-keys dl {
+    margin: 0;
+}
+
+.flow-keys dl > div {
+    display: grid;
+    grid-template-columns: 132px minmax(0, 1fr);
+    gap: 10px;
+    padding: 2px 0;
+}
+
+.flow-keys dt,
+.flow-keys dd {
+    margin: 0;
+}
+
+.flow-keys kbd {
+    color: var(--accent);
+    font: 11px var(--editor-font);
+    white-space: nowrap;
+}
+
+.flow-keys dd {
+    color: var(--text-primary);
+    font-size: 11.5px;
 }

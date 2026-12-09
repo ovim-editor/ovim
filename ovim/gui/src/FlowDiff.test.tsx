@@ -420,7 +420,21 @@ describe("FlowDiff", () => {
         fireEvent.keyDown(before, { key: " " });
         fireEvent.keyDown(before, { key: ":" });
         fireEvent.keyDown(before, { key: "q" });
-        expect(coreKey.mock.calls).toEqual([[" "], [":"]]);
+        // Window and tab commands are the editor's too.
+        fireEvent.keyDown(before, { key: "w", ctrlKey: true });
+        fireEvent.keyDown(before, { key: "g" });
+        fireEvent.keyDown(before, { key: "Shift" });
+        fireEvent.keyDown(before, { key: "T", shiftKey: true });
+        const plain = { shift: false, control: false, alt: false, meta: false };
+        expect(coreKey.mock.calls.map(([keys]) => keys)).toEqual([
+            [{ ...plain, key: " " }],
+            [{ ...plain, key: ":" }],
+            [{ ...plain, key: "w", control: true }],
+            [
+                { ...plain, key: "g" },
+                { ...plain, key: "T", shift: true },
+            ],
+        ]);
         expect(action).toHaveBeenCalledWith("q");
         fireEvent.click(result.getByRole("button", { name: "Refresh" }));
         expect(action).toHaveBeenCalledWith("r");

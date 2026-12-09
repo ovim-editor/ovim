@@ -67,6 +67,11 @@ patch in its own tab with a file summary at the top. Each hunk is coloured with
 the grammar of the file it came from — the way `delta` renders a patch — and
 added and removed rows carry a background tint.
 
+While you read a long file, its heading stays pinned to the first row of the
+window, in both layouts and in the GUI, until the next file's heading takes
+its place. The terminal never pins it over the line your cursor is on, and
+the pinned row's checkbox takes a click like the heading's own.
+
 Reviews open in split layout by default. Your layout choice is remembered for
 the rest of the session. The toolbar above the patch switches between two layouts. Click a button, press
 `s`, or run `:GitDiffLayout split` / `:GitDiffLayout unified`:
@@ -80,9 +85,11 @@ the rest of the session. The toolbar above the patch switches between two layout
 
 Add comments while reviewing with `o` below a source line or `O` above it.
 Only comment text is editable; the patch stays read-only. `Enter` adds a line,
-`Esc` saves, and `Ctrl-C` cancels in the terminal. On a saved comment, `o` edits
-and `D` deletes it. In the GUI, click a code line and press `o`/`O`, or use its
-**+** button; comments have Edit and Delete buttons. `Esc` or `Ctrl+Enter` saves.
+`Esc` saves, and `Ctrl-C` cancels (in the GUI, when no text is selected, so it
+can still copy). On a saved comment, `o` edits and `D` deletes it. The GUI works the same way from its cursor line (see below): move
+to a line, or click it, and press `o`/`O`; `Esc` or `Ctrl+Enter` (`Cmd+Enter`
+on macOS) saves. Lines also have a **+** button, and comments have Edit and
+Delete buttons.
 
 Opening AI chat from the diff attaches the comments with their captured source,
 file, line, side, and comparison. Add your question and send. Comments clear
@@ -99,15 +106,40 @@ In the GUI, side-by-side review uses two compact code panes. Curved ribbons
 connect matching change sections, so a short replacement does not leave a tall
 blank space beside a long removal. Scrolling follows corresponding sections;
 long lines scroll horizontally within each pane. Stronger highlights mark the
-changed text within replacement lines. Use the file selector and change arrows
-to navigate, click a ribbon to bring its section into view, or click a source
-line number to open the working file. Old-side lines map to their corresponding
-location in the current file; deleted files stay read-only.
+changed text within replacement lines. Use the change arrows to navigate,
+click a ribbon to bring its section into view, or click a source line number
+to open the working file. Old-side lines map to their corresponding location
+in the current file; deleted files stay read-only.
 
-The GUI also supports `n` / `N` (next / previous hunk), `j` / `k` to scroll,
-and the review keys below. `Enter` or `gf` opens the active change in the GUI.
-`:` and `<Space>` return to Ovim's command input.
-Text can be selected and copied directly from either pane.
+The GUI review has a keyboard cursor: one highlighted line that the review keys
+act on. It starts at the first line in view, and clicking a line moves it
+there. Press `?` for the full key list.
+
+| Key (GUI) | Action |
+|---|---|
+| `j` / `k` | Move the cursor a line; counts work (`5j`) |
+| `Ctrl-d` / `Ctrl-u` | Half a page down / up |
+| `PageDown` / `PageUp` | A page down / up |
+| `gg` / `G`, `Home` / `End` | First / last line |
+| `H` / `M` / `L` | Top / middle / bottom line in view |
+| `h` / `l` | Move the cursor to the Before / After pane |
+| `zt` / `zz` / `zb` | Scroll the cursor line to the top / centre / bottom |
+| `↑` / `↓`, `Ctrl-e` / `Ctrl-y` | Scroll the view; the cursor stays |
+| `zh` / `zl` | Scroll the cursor's pane sideways |
+| `n` / `N`, `→` / `←` | Next / previous change, like `]c` / `[c` |
+| `Enter`, `gf` | Open the cursor line in its file |
+| `o` / `O` | Comment below / above the cursor line; on a comment, edit it |
+| `D` | Delete the comment under the cursor |
+| `Alt-o` / `Alt-O` | Toggle the saved restructuring / open its snapshot |
+| `?` | Show or hide the key list; other keys wait until it is closed |
+
+The view scrolls to keep the cursor a few lines from the edge. If you scroll
+away with the mouse, the next motion continues from what is on screen, and
+`o`, `Enter`, `x`, `K` and `J` fall back to the change at the top of the view
+rather than a line you can no longer see. `:`, `<Space>`, `Ctrl-W` and
+`gt` / `gT` go to the editor, so the command line, leader keys, window and tab
+commands work from the review. Text can be selected and copied directly from
+either pane.
 In the GUI, `/` or `Cmd/Ctrl+F` opens search across the displayed diff.
 Type to highlight matching lines; Enter/Shift+Enter or `n`/`N` moves between
 matches. Escape returns focus to the diff. Search follows the selected view and filter.
@@ -128,7 +160,8 @@ uncheck them. Checks survive refreshing, switching layouts, and reopening the
 review in the same editor session. Changed content becomes unchecked again.
 File and Guided views share progress; exports omit hidden reviewed items.
 
-For `gd` in a GUI diff, click the symbol in the code first, then press `gd`.
+For `gd` in a GUI diff, click the symbol in the code first, then press `gd`:
+the GUI cursor selects a line, not a symbol.
 The terminal uses the symbol under its cursor. Definition lookup requires the
 saved line to match live source; changed historical lines must be opened and
 navigated in their current source instead.
@@ -154,7 +187,7 @@ the captured source. Older saved reviews may not contain surrounding source.
 | Key | Action |
 |---|---|
 | `<Space>gd` | Open the review, return to it from a file, or leave it |
-| `K` / `J` | Reveal ten surrounding lines above / below the current diff block (GUI and terminal) |
+| `K` / `J` | Reveal twenty surrounding lines above / below the current diff block (GUI and terminal) |
 | `x` / `X` | Check/uncheck the current file or section / show or hide checked items |
 | `gd` | Go to the definition of the selected live-source symbol |
 | `s` | Switch between the unified and side-by-side layouts |
