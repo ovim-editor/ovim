@@ -63,8 +63,8 @@ NVIM_MODES = {
     "n": "NORMAL",
     "i": "INSERT",
     "v": "VISUAL",
-    "V": "VISUAL LINE",
-    "\x16": "VISUAL BLOCK",
+    "V": "VISUAL_LINE",
+    "\x16": "VISUAL_BLOCK",
     "R": "REPLACE",
     "c": "COMMAND",
 }
@@ -84,6 +84,8 @@ def run_nvim(text, keys, workdir):
         timeout=30,
     )
     output = result.stdout if "{" in result.stdout else result.stderr
+    if "{" not in output:
+        sys.exit(f"nvim printed no report for the keys {keys!r}: did they quit nvim?")
     report = json.loads(output[output.index("{"):])
     mode = NVIM_MODES.get(report["mode"], report["mode"])
     return tuple(report["cursor"]), mode, "\n".join(report["lines"]) + "\n"
@@ -110,9 +112,8 @@ def run_ovim(text, keys, workdir, session):
             time.sleep(0.05)
         ovim("send", keys)
         snapshot = json.loads(ovim("snapshot", "--format", "json").stdout)
+        # `ovim buffer` prints the text as it is, with no line break of its own.
         buffer = ovim("buffer").stdout
-        # `ovim buffer` prints the text and then a line break of its own.
-        buffer = buffer[:-1] if buffer.endswith("\n") else buffer
         cursor = (snapshot["cursor"]["line"], snapshot["cursor"]["column"])
         return cursor, snapshot["mode"], buffer + ("" if buffer.endswith("\n") else "\n")
     finally:
