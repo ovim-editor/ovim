@@ -143,7 +143,10 @@ try:
             transcript.extend(os.read(fd, 65536))
     print("PASS chat dismissal returns to source; edit and save work", flush=True)
 
+    pending.clear()
     send(b":qa!\r")
+    # Drain the final frame so a full PTY output queue cannot block shutdown.
+    wait_for(b"\x1b[?1049l")
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         result, status = os.waitpid(pid, os.WNOHANG)
@@ -157,7 +160,10 @@ finally:
     (root / "pty-output.bin").write_bytes(transcript)
     if not reaped:
         try:
-            os.killpg(pid, signal.SIGKILL)
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except PermissionError:
+                os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
         os.waitpid(pid, 0)
