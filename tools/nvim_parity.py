@@ -20,8 +20,6 @@ PATH. Set OVIM to use another binary than target/debug/ovim.
 Not everything a comparison reports is a bug:
 - nvim leaves Insert mode when the keys end, ovim stays in it, so a case
   that ends in Insert mode differs in `mode`.
-- In `ovim send`, `\\e`, `\\c` and `\\n` mean Escape, Ctrl-C and Enter. Write
-  `\\\\c` for a literal backslash-c in a pattern.
 - ovim puts the cursor back where it was before a change on undo; Vim puts
   it at the start of the change.
 """
@@ -29,7 +27,6 @@ Not everything a comparison reports is a bug:
 import concurrent.futures
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -37,6 +34,7 @@ import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OVIM = os.environ.get("OVIM", os.path.join(REPO, "target", "debug", "ovim"))
+CASE_ERRORS = (RuntimeError, ValueError, KeyError, OSError, subprocess.SubprocessError)
 
 # Keep in step with the constants in ovim/tests/regressions/nvim_parity_test.rs.
 FIXTURES = {
@@ -85,7 +83,7 @@ def run_nvim(text, keys, workdir):
     )
     output = result.stdout if "{" in result.stdout else result.stderr
     if "{" not in output:
-        sys.exit(f"nvim printed no report for the keys {keys!r}: did they quit nvim?")
+        raise RuntimeError("nvim printed no report. Did the keys quit nvim?")
     report = json.loads(output[output.index("{"):])
     mode = NVIM_MODES.get(report["mode"], report["mode"])
     return tuple(report["cursor"]), mode, "\n".join(report["lines"]) + "\n"
@@ -100,26 +98,35 @@ def run_ovim(text, keys, workdir, session):
     env.pop("OVIM_SYSTEM_CLIPBOARD", None)
     os.makedirs(env["HOME"], exist_ok=True)
 
-    def ovim(*arguments):
+    def ovim(*arguments, check=True):
         return subprocess.run([OVIM, *arguments, "-s", session], env=env,
-                              capture_output=True, text=True, timeout=30)
+                              capture_output=True, text=True, timeout=30, check=check)
 
     editor = subprocess.Popen([OVIM, path, "--headless", "--session", session], env=env,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         for _ in range(200):
-            if ovim("session", "health").returncode == 0:
+            if editor.poll() is not None:
+                raise RuntimeError("ovim exited during startup")
+            if ovim("session", "health", check=False).returncode == 0:
                 break
             time.sleep(0.05)
-        ovim("send", keys)
+        else:
+            raise RuntimeError("ovim did not become ready")
+        # Escape literal backslashes so the CLI does not interpret \n, \c or \e.
+        ovim("send", keys.replace("\\", "\\\\"))
         snapshot = json.loads(ovim("snapshot", "--format", "json").stdout)
         # `ovim buffer` prints the text as it is, with no line break of its own.
         buffer = ovim("buffer").stdout
         cursor = (snapshot["cursor"]["line"], snapshot["cursor"]["column"])
         return cursor, snapshot["mode"], buffer + ("" if buffer.endswith("\n") else "\n")
     finally:
-        ovim("session", "kill")
-        editor.kill()
+        try:
+            if editor.poll() is None:
+                ovim("session", "kill", check=False)
+        finally:
+            editor.kill()
+            editor.wait()
 
 
 def read_cases(path):
@@ -139,19 +146,23 @@ def read_cases(path):
 def compare(path):
     cases = [case for kind, case in read_cases(path) if kind == "case"]
 
-    def run(numbered):
-        index, (fixture, keys) = numbered
-        workdir = tempfile.mkdtemp(prefix="nvim-parity-")
-        try:
+    def run(index, fixture, keys):
+        with tempfile.TemporaryDirectory(prefix="nvim-parity-") as workdir:
             reference = run_nvim(FIXTURES[fixture], keys, workdir)
             actual = run_ovim(FIXTURES[fixture], keys, workdir, f"parity{os.getpid()}x{index}")
-        finally:
-            shutil.rmtree(workdir, ignore_errors=True)
-        return fixture, keys, reference, actual
+            return reference, actual
 
     different = 0
+    failed = 0
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
-        for fixture, keys, reference, actual in pool.map(run, enumerate(cases)):
+        results = [pool.submit(run, index, *case) for index, case in enumerate(cases)]
+        for (fixture, keys), result in zip(cases, results):
+            try:
+                reference, actual = result.result()
+            except CASE_ERRORS as error:
+                failed += 1
+                print(f"--- [{fixture}] {keys}\n   could not run: {error}", file=sys.stderr)
+                continue
             if reference == actual:
                 continue
             different += 1
@@ -162,8 +173,8 @@ def compare(path):
             if reference[2] != actual[2]:
                 print(f"   nvim: {reference[2]!r}")
                 print(f"   ovim: {actual[2]!r}")
-    print(f"{different} of {len(cases)} differ")
-    return 1 if different else 0
+    print(f"{different} of {len(cases) - failed} differ" + (f", {failed} could not run" if failed else ""))
+    return 1 if different or failed else 0
 
 
 def rows(path):
@@ -172,11 +183,11 @@ def rows(path):
             print(f"        //{value}")
             continue
         fixture, keys = value
-        workdir = tempfile.mkdtemp(prefix="nvim-parity-")
         try:
-            cursor, _mode, text = run_nvim(FIXTURES[fixture], keys, workdir)
-        finally:
-            shutil.rmtree(workdir, ignore_errors=True)
+            with tempfile.TemporaryDirectory(prefix="nvim-parity-") as workdir:
+                cursor, _mode, text = run_nvim(FIXTURES[fixture], keys, workdir)
+        except CASE_ERRORS as error:
+            sys.exit(f"[{fixture}] {keys}: {error}")
         literal = lambda value: json.dumps(value, ensure_ascii=False)
         print(f"        ({fixture}, {literal(keys)}, {literal(text)}, ({cursor[0]}, {cursor[1]})),")
     return 0
