@@ -9,7 +9,7 @@ use super::replacement::Replacement;
 use super::Ex;
 use crate::command_result::{err, ok, ok_silent, CommandResult};
 use crate::edit::Edit;
-use crate::editor::{CursorPos, Editor, RegisterType};
+use crate::editor::{CursorPos, Editor, LastSubstitute, RegisterType};
 use crate::search_pattern::{self, CaseOptions};
 use crate::unicode::{CharCol, GraphemeCol};
 
@@ -64,23 +64,72 @@ struct Substitution {
 }
 
 impl Substitution {
-    fn apply(&self, line: &str) -> String {
+    fn apply<'a>(&self, line: &'a str) -> std::borrow::Cow<'a, str> {
         let expand = |captures: &regex::Captures| self.replacement.expand(captures);
         if self.global {
             self.regex.replace_all(line, expand)
         } else {
             self.regex.replace(line, expand)
         }
-        .into_owned()
     }
+}
+
+/// Which pattern a repeated substitution searches for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RepeatPattern {
+    /// The pattern of the last `:s` (`:s`, `:&`).
+    Substitute,
+    /// The last search pattern, which `/` and `*` also set (`:~`, flag `r`).
+    Search,
+}
+
+/// Whether the body of `:s` repeats the last substitution: it is empty, or
+/// has a flag where a new pattern has its delimiter. An ampersand in
+/// `:s&old&new&` is a delimiter, unlike the second `&` in `:&&`.
+fn repeats_last_substitution(body: &str) -> bool {
+    body.chars()
+        .next()
+        .is_none_or(|first| "cegriIp".contains(first))
+}
+
+/// `:s [flags]`, `:& [flags]` and `:~ [flags]`: the last substitution again,
+/// with the flags given. `&` in front of them keeps the flags it had.
+fn repeat_substitution(
+    editor: &mut Editor,
+    flags: &str,
+    which: RepeatPattern,
+) -> Result<(Substitution, String), CommandResult> {
+    let Some(last) = editor.last_substitute().cloned() else {
+        return Err(err("E33: No previous substitute regular expression"));
+    };
+    let flags = match flags.strip_prefix('&') {
+        Some(more) => format!("{}{more}", last.flags),
+        None => flags.to_string(),
+    };
+    if let Some(rest) = flags.find(|flag| !"cegiInpr".contains(flag)) {
+        return Err(err(format!(
+            "E488: Trailing characters: {}",
+            &flags[rest..]
+        )));
+    }
+    let pattern = if which == RepeatPattern::Search || flags.contains('r') {
+        let search = editor.registers().get_last_search().to_string();
+        if search.is_empty() {
+            return Err(err("E35: No previous regular expression"));
+        }
+        search
+    } else {
+        last.pattern
+    };
+    build_substitution(editor, pattern, last.replacement, flags)
 }
 
 fn parse_substitution(
     editor: &mut Editor,
     body: &str,
 ) -> Result<(Substitution, String), CommandResult> {
-    if body.is_empty() {
-        return Err(err("E33: No previous substitute regular expression"));
+    if repeats_last_substitution(body) {
+        return repeat_substitution(editor, body, RepeatPattern::Substitute);
     }
     let Some((raw_pattern, raw_replacement, flags)) = split_substitute_parts(body) else {
         return Err(err(
@@ -97,6 +146,16 @@ fn parse_substitution(
     } else {
         raw_pattern
     };
+    build_substitution(editor, pattern, raw_replacement, flags)
+}
+
+/// Compile the substitution and remember it as the last one.
+fn build_substitution(
+    editor: &mut Editor,
+    pattern: String,
+    raw_replacement: String,
+    flags: String,
+) -> Result<(Substitution, String), CommandResult> {
     // `i` / `I` override 'ignorecase' and 'smartcase' for this command.
     let forced = if flags.contains('I') {
         Some(false)
@@ -106,6 +165,11 @@ fn parse_substitution(
     let regex = search_pattern::compile(&pattern, CaseOptions::of(&editor.options), forced)
         .map_err(|error| err(search_pattern::error_message(&error, &pattern)))?;
     editor.set_last_search_pattern(&pattern);
+    editor.set_last_substitute(LastSubstitute {
+        pattern: pattern.clone(),
+        replacement: raw_replacement.clone(),
+        flags: flags.clone(),
+    });
     Ok((
         Substitution {
             regex,
@@ -130,19 +194,20 @@ struct Substituted {
 fn substitute_lines(
     editor: &mut Editor,
     substitution: &Substitution,
-    lines: &[usize],
+    lines: impl DoubleEndedIterator<Item = usize>,
 ) -> Substituted {
     let cursor_before = editor.cursor_position();
     let ((last_line, changed), edits) = editor.buffer_mut().record(|buffer| {
         let mut last_changed = None;
         let mut changed = 0;
-        for &line in lines.iter().rev() {
+        for line in lines.rev() {
             let Some(text) = buffer.line_text(line) else {
                 continue;
             };
             let replaced = substitution.apply(&text);
             if replaced != text {
                 let length = text.chars().count();
+                let replaced = replaced.into_owned();
                 buffer.delete_range(line, CharCol::ZERO, line, CharCol(length));
                 buffer.insert_text_at(line, CharCol::ZERO, &replaced);
                 // Lines split by `\r` push the last changed line down.
@@ -168,7 +233,7 @@ fn substitute_lines(
 fn count_matches(
     editor: &Editor,
     substitution: &Substitution,
-    lines: std::ops::RangeInclusive<usize>,
+    lines: impl Iterator<Item = usize>,
     quiet: bool,
 ) -> CommandResult {
     let (mut matches, mut matching_lines) = (0, 0);
@@ -204,37 +269,55 @@ fn count_matches(
 /// `I`, `c` (confirm each), `e` (no error when nothing matches) and `n`
 /// (only count the matches).
 pub(super) fn substitute(editor: &mut Editor, ex: &Ex) -> CommandResult {
-    let (substitution, flags) = match parse_substitution(editor, ex.args) {
+    let (start, end) = ex.range.expect("line-range command").indexes();
+    let end = end.min(editor.buffer().line_count().saturating_sub(1));
+    run_substitution(editor, ex.command.names[0], ex.args, start..=end, false)
+}
+
+/// A plain range and the matching lines of `:global` share the same
+/// substitution semantics, including count-only and interactive confirmation.
+fn run_substitution(
+    editor: &mut Editor,
+    command: &str,
+    args: &str,
+    lines: impl DoubleEndedIterator<Item = usize>,
+    in_global: bool,
+) -> CommandResult {
+    let parsed = match command {
+        "&" => repeat_substitution(editor, args, RepeatPattern::Substitute),
+        "~" => repeat_substitution(editor, args, RepeatPattern::Search),
+        _ => parse_substitution(editor, args),
+    };
+    let (substitution, flags) = match parsed {
         Ok(parsed) => parsed,
         Err(error) => return error,
     };
-    let (start, end) = ex.range.expect("line-range command").indexes();
-    let end = end.min(editor.buffer().line_count().saturating_sub(1));
-
     // Counting changes nothing, so it also works in a read-only buffer.
     if flags.contains('n') {
-        return count_matches(editor, &substitution, start..=end, flags.contains('e'));
+        return count_matches(editor, &substitution, lines, flags.contains('e'));
     }
     if !editor.buffer().is_modifiable() {
         return super::edit::unmodifiable();
     }
     if flags.contains('c') {
         let mut matches = Vec::new();
-        for line in start..=end {
+        for line in lines {
             let Some(text) = editor.buffer().line_text(line) else {
                 continue;
             };
-            let found: Vec<_> = if substitution.global {
-                substitution.regex.captures_iter(&text).collect()
-            } else {
-                substitution.regex.captures(&text).into_iter().collect()
-            };
-            for captures in found {
+            // Advance through the line once, even when many matches follow
+            // a long Unicode prefix.
+            let (mut byte, mut column) = (0, 0);
+            for captures in substitution.regex.captures_iter(&text) {
                 let whole = captures.get(0).expect("group 0 is the whole match");
                 let replacement = substitution.replacement.expand(&captures);
-                let start_char = text[..whole.start()].chars().count();
-                let end_char = text[..whole.end()].chars().count();
-                matches.push((line, start_char, end_char, replacement));
+                let start = column + text[byte..whole.start()].chars().count();
+                column = start + whole.as_str().chars().count();
+                byte = whole.end();
+                matches.push((line, start, column, replacement));
+                if !substitution.global {
+                    break;
+                }
             }
         }
         if matches.is_empty() {
@@ -250,8 +333,11 @@ pub(super) fn substitute(editor: &mut Editor, ex: &Ex) -> CommandResult {
         return ok(message);
     }
 
-    let lines: Vec<usize> = (start..=end).collect();
-    if substitute_lines(editor, &substitution, &lines).lines == 0 && !flags.contains('e') {
+    let changed = substitute_lines(editor, &substitution, lines).lines;
+    if in_global {
+        return ok(format!("Substituted on {changed} line(s)"));
+    }
+    if changed == 0 && !flags.contains('e') {
         // `:cdo` / `:cfdo` rely on this error to stop at a failing entry.
         return err(format!("E486: Pattern not found: {}", substitution.pattern));
     }
@@ -365,13 +451,8 @@ pub(super) fn global(editor: &mut Editor, ex: &Ex) -> CommandResult {
             cursor_to_first_non_blank(editor, *lines.last().expect("non-empty"));
             ok(output.join("\n"))
         }
-        "s[ubstitute]" if whole => {
-            let (substitution, _) = match parse_substitution(editor, sub.args) {
-                Ok(parsed) => parsed,
-                Err(error) => return error,
-            };
-            let substituted = substitute_lines(editor, &substitution, &lines);
-            ok(format!("Substituted on {} line(s)", substituted.lines))
+        command @ ("s[ubstitute]" | "&" | "~") if whole => {
+            run_substitution(editor, command, sub.args, lines.into_iter(), true)
         }
         _ => super::edit::one_undo_step(editor, |editor| global_each_line(editor, &lines, command)),
     }
@@ -384,8 +465,11 @@ fn global_delete(editor: &mut Editor, lines: &[usize]) -> CommandResult {
     let cursor_before = editor.cursor_position();
     let (mut deleted, edits) = editor.buffer_mut().record(|buffer| {
         let mut deleted = Vec::new();
-        for &line in lines.iter().rev() {
-            let text = buffer.delete_range(line, CharCol::ZERO, line + 1, CharCol::ZERO);
+        // One edit per contiguous run keeps undo and cache invalidation
+        // proportional to the number of gaps, even when every line matches.
+        for run in lines.chunk_by(|a, b| *a + 1 == *b).rev() {
+            let end = run[run.len() - 1] + 1;
+            let text = buffer.delete_range(run[0], CharCol::ZERO, end, CharCol::ZERO);
             if !text.is_empty() {
                 deleted.push(text);
             }

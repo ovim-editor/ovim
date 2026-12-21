@@ -63,10 +63,21 @@ pub fn try_handle(editor: &mut Editor, key_event: KeyEvent) -> Result<bool> {
     let explicit_count = editor.count().is_some();
     let count = editor.effective_count();
 
-    // After an operator, `g` only continues as the `gg`, `gn` and `gN`
-    // motions; anything else (another operator such as `gu`, `gw`, Esc)
+    // `gqgq`, `gugu`, `gUgU` and `g~g~` are the long forms of `gqq`, `guu`,
+    // `gUU` and `g~~`.
+    let long_doubled = g_prefix
+        && matches!(
+            (operator, key_event.code),
+            (Operator::Format, KeyCode::Char('q'))
+                | (Operator::Lowercase, KeyCode::Char('u'))
+                | (Operator::Uppercase, KeyCode::Char('U'))
+                | (Operator::ToggleCase, KeyCode::Char('~'))
+        );
+
+    // After an operator, `g` otherwise only continues as the `gg`, `gn` and
+    // `gN` motions; anything else (another operator such as `gu`, `gw`, Esc)
     // cancels the whole command, as in vim.
-    if g_prefix {
+    if g_prefix && !long_doubled {
         return match key_event.code {
             KeyCode::Char('g') => {
                 editor.reset_input_state();
@@ -119,6 +130,7 @@ pub fn try_handle(editor: &mut Editor, key_event: KeyEvent) -> Result<bool> {
             Operator::Indent
                 | Operator::Dedent
                 | Operator::AutoIndent
+                | Operator::Format
                 | Operator::Fold
                 | Operator::Change
                 | Operator::Delete
@@ -161,6 +173,7 @@ pub fn try_handle(editor: &mut Editor, key_event: KeyEvent) -> Result<bool> {
             | (Operator::Indent, KeyCode::Char('>'))
             | (Operator::Dedent, KeyCode::Char('<'))
             | (Operator::AutoIndent, KeyCode::Char('='))
+            | (Operator::Format, KeyCode::Char('q'))
             | (Operator::Lowercase, KeyCode::Char('u'))
             | (Operator::Uppercase, KeyCode::Char('U'))
             | (Operator::ToggleCase, KeyCode::Char('~'))
@@ -254,6 +267,13 @@ pub fn try_handle(editor: &mut Editor, key_event: KeyEvent) -> Result<bool> {
             let end_line = start_line + count;
             let options = editor.indent_options();
             helpers::auto_indent_lines_with_tracking(editor, start_line, end_line, options)?;
+            editor.clear_count();
+            true
+        }
+        (Operator::Format, KeyCode::Char('q')) => {
+            let count = editor.linewise_count_over_folds(count);
+            let first = editor.buffer().cursor().line();
+            super::super::format::reflow_counted_lines(editor, first, first + count - 1);
             editor.clear_count();
             true
         }

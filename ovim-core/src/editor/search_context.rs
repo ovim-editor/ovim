@@ -27,6 +27,16 @@ pub struct SearchContext {
     pub search_count: Option<usize>,
     /// Operator waiting for the search to pick its motion (`d/foo<CR>`)
     pub search_operator: Option<super::Operator>,
+    /// What `:s` ran last, for `:s`, `:&`, `:~`, `&` and `g&`
+    pub last_substitute: Option<LastSubstitute>,
+}
+
+/// The pattern, replacement and flags of a `:substitute`, as typed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastSubstitute {
+    pub pattern: String,
+    pub replacement: String,
+    pub flags: String,
 }
 
 impl SearchContext {
@@ -40,6 +50,7 @@ impl SearchContext {
             visual_search_state: None,
             search_count: None,
             search_operator: None,
+            last_substitute: None,
         }
     }
 }

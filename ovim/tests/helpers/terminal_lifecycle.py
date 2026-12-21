@@ -62,7 +62,7 @@ def wait_for(marker, timeout=15):
             os.write(fd, b"\x1b[?0u\x1b[?1;2c")
         if b"\x1b[5n" in data:
             os.write(fd, b"\x1b[0n")
-        if b"\x1b[6n" in data:
+        if negotiating and b"\x1b[6n" in data:
             os.write(fd, b"\x1b[1;1R")
         transcript.extend(data)
         pending.extend(data)
@@ -73,8 +73,12 @@ def send(data):
     os.write(fd, data)
 
 
+negotiating = True
 try:
     wait_for(b"NORMAL")
+    # Once the event reader owns stdin, a cursor reply may never reach the
+    # renderer. A shell handoff must repaint without waiting for that reply.
+    negotiating = False
     pending.clear()
     send(b":term\r")
     wait_for(b"\x1b[?1049l")

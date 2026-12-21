@@ -256,12 +256,30 @@ impl Editor {
                 }
             }
         }
-        let mut map = WrapMap::from_layouts(
-            (0..line_count).map(make_layout).collect(),
-            width,
-            tab_width,
-            version,
-        );
+        // Once the file exceeds the line-index cache, retaining an index
+        // and layout for every short line would defeat the cache bound.
+        // Only skip geometry when one row is certain, even at the insertion
+        // point past the last character. Renderers lay out visible rows on demand.
+        let sparse = line_count > crate::text_index::CACHED_LINES && !conceal_active;
+        let layouts = (0..line_count)
+            .map(|line| {
+                if sparse && projected.for_line(line).is_empty() {
+                    let raw = buffer.rope().line(line);
+                    if raw.len_bytes() <= width {
+                        let text = crate::display::trim_line_terminator(raw);
+                        if text.len_bytes() < width
+                            && text
+                                .chunks()
+                                .all(|chunk| chunk.bytes().all(|b| matches!(b, b' '..=b'~')))
+                        {
+                            return None;
+                        }
+                    }
+                }
+                Some(make_layout(line))
+            })
+            .collect();
+        let mut map = WrapMap::from_optional_layouts(layouts, width, tab_width, version);
         map.set_source_buffer_id(buffer.id());
         map.set_conceal_cursor_line(conceal_cursor_line);
         map.set_hidden_ranges(hidden_ranges);

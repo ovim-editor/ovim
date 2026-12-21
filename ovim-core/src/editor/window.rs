@@ -295,6 +295,10 @@ impl Window {
         let visible_lines = self.height as usize;
         let max_scroll = buffer_line_count.saturating_sub(visible_lines);
         let new_scroll = (self.scroll_offset + lines).min(max_scroll);
+        if new_scroll == self.scroll_offset {
+            // Nothing scrolled, so the cursor has no edge to keep away from.
+            return false;
+        }
         self.scroll_offset = new_scroll;
 
         // Keep the cursor at least `scrolloff` lines below the new top edge.
@@ -319,6 +323,9 @@ impl Window {
     pub fn scroll_up(&mut self, lines: usize, scrolloff: usize) -> bool {
         let visible_lines = self.height as usize;
         let new_scroll = self.scroll_offset.saturating_sub(lines);
+        if new_scroll == self.scroll_offset {
+            return false;
+        }
         self.scroll_offset = new_scroll;
 
         // Keep the cursor at least `scrolloff` lines above the new bottom edge.

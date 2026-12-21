@@ -145,3 +145,50 @@ fn ctrl_e_then_ctrl_y_round_trips() {
         "scroll down then up returns to the original offset"
     );
 }
+
+/// Ten lines in a window of twenty rows, with the default `scrolloff`.
+fn short_buffer_in_a_tall_window(wrap: bool) -> EditorTest {
+    let mut test = EditorTest::new("a\nb\nc\nd\ne\nf\ng\nh\ni\nj");
+    test.editor.init_window_manager(80, 20);
+    test.editor.set_viewport_height(20);
+    test.editor.options.wrap = wrap;
+    test
+}
+
+// nvim: on ten lines that fit in the window, `5G<C-e>` leaves the cursor on
+// line 5 and `G<C-y>` leaves it on line 10 (tools/nvim_parity.py, fixture D).
+#[test]
+fn ctrl_e_keeps_the_cursor_when_the_buffer_fits_in_the_window() {
+    for wrap in [true, false] {
+        let mut test = short_buffer_in_a_tall_window(wrap);
+        test.keys("5G<C-e>");
+        let v = ViewportAssertion::new(&test.editor);
+        assert_eq!(v.scroll_offset(), 0, "wrap={wrap}: nothing to scroll");
+        assert_eq!(v.cursor_line(), 4, "wrap={wrap}: the cursor stays");
+    }
+}
+
+#[test]
+fn ctrl_y_keeps_the_cursor_when_the_view_is_at_the_top() {
+    for wrap in [true, false] {
+        let mut test = short_buffer_in_a_tall_window(wrap);
+        test.keys("G<C-y>");
+        let v = ViewportAssertion::new(&test.editor);
+        assert_eq!(v.scroll_offset(), 0, "wrap={wrap}: nothing to scroll");
+        assert_eq!(v.cursor_line(), 9, "wrap={wrap}: the cursor stays");
+    }
+}
+
+// nvim: with the whole buffer in the window, `<C-f>` puts the cursor on the
+// last line (tools/nvim_parity.py, fixture D).
+#[test]
+fn ctrl_f_reaches_the_last_line_when_the_view_cannot_scroll() {
+    let mut test = short_buffer_in_a_tall_window(true);
+    test.keys("<C-f>");
+    assert_eq!(ViewportAssertion::new(&test.editor).cursor_line(), 9);
+
+    // On the last page of a long buffer too.
+    let mut test = editor_20x80(0);
+    test.keys("G10k<C-f>");
+    assert_eq!(ViewportAssertion::new(&test.editor).cursor_line(), 99);
+}

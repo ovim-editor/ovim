@@ -391,7 +391,8 @@ pub(in crate::editor::input) fn apply_motion_operator(
         | Operator::ToggleCase
         | Operator::Indent
         | Operator::Dedent
-        | Operator::AutoIndent => editor.set_repeat_action(repeat),
+        | Operator::AutoIndent
+        | Operator::Format => editor.set_repeat_action(repeat),
         _ if editor.buffer().version() != version => editor.set_repeat_action(repeat),
         _ => {}
     }
@@ -447,6 +448,18 @@ pub(in crate::editor::input) fn apply_between(
             (b, a)
         }
     };
+    // `gq` works on whole lines. A motion that stops at the start of a line
+    // (`gq}`) leaves that line out and puts the cursor on it.
+    if operator == Operator::Format {
+        let stops_at_line_start = reach == Reach::Exclusive && to_col == 0 && to_line > from_line;
+        if stops_at_line_start {
+            super::super::format::reflow_lines_before(editor, from_line, to_line);
+        } else {
+            super::super::format::reflow_lines(editor, from_line, to_line);
+        }
+        return Ok(());
+    }
+
     if reach == Reach::Inclusive {
         to_col += 1;
     }
@@ -511,6 +524,8 @@ fn apply_chars(
             case::change_case_range(editor, case_transform(operator), from, to);
         }
         // Indenting and folding work on the lines the range touches.
+        // `apply_between` reflows before a range is made.
+        Operator::Format => {}
         Operator::Indent | Operator::Dedent | Operator::AutoIndent | Operator::Fold => {
             let (from, to) = grapheme_bounds(editor);
             let last = if to.1 == 0 && to.0 > from.0 {
@@ -588,6 +603,7 @@ pub(super) fn apply_lines(
                 .buffer_mut()
                 .set_cursor_char_col(first, first_non_blank);
         }
+        Operator::Format => super::super::format::reflow_lines(editor, first, last),
         Operator::Fold => {
             editor
                 .buffer_mut()

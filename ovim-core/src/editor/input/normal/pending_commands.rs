@@ -64,8 +64,7 @@ pub fn try_handle(editor: &mut Editor, key_event: KeyEvent) -> Result<bool> {
             editor.clear_count();
         }
         ('g', KeyCode::Char('q')) => {
-            editor.request_format_document();
-            editor.clear_count();
+            editor.enter_operator_pending(Operator::Format);
         }
         ('g', KeyCode::Char(key @ ('p' | 'P'))) => {
             let count = editor.effective_count();
@@ -177,6 +176,12 @@ pub fn try_handle(editor: &mut Editor, key_event: KeyEvent) -> Result<bool> {
                 cursor.update_desired_col(target_col);
             });
             editor.clear_count();
+        }
+        ('g', KeyCode::Char('&')) => {
+            // g& - the last `:s` again on every line, with its flags and the
+            // last search pattern (`:%s//~/&`)
+            editor.clear_count();
+            crate::commands::execute_and_show(editor, "%~&");
         }
         ('g', KeyCode::Char('u')) => {
             editor.enter_operator_pending(Operator::Lowercase);
@@ -634,6 +639,12 @@ pub fn try_handle(editor: &mut Editor, key_event: KeyEvent) -> Result<bool> {
             editor.record_jump_if_moved(|editor| {
                 Motions::unmatched_brace_forward(editor.buffer_mut(), count)
             });
+            editor.clear_count();
+        }
+        (prefix @ ('[' | ']'), KeyCode::Char(key @ ('p' | 'P'))) => {
+            // ]p puts after the cursor line; [p, [P and ]P put before it.
+            let count = editor.effective_count();
+            helpers::paste_matching_indent(editor, count, prefix == ']' && key == 'p')?;
             editor.clear_count();
         }
         (']', KeyCode::Char(')')) => {

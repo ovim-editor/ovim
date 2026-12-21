@@ -184,8 +184,10 @@ fn main() {
     // Press gd - should exit visual mode
     test.keys("gd");
 
-    // Should be back in normal mode
+    // Should be back in normal mode, with the text as it was
     test.assert_mode(ovim::mode::Mode::Normal);
+    assert_eq!(test.buffer_content(), code);
+    assert!(test.editor.pending_intents().goto_definition);
 }
 
 /// Test count prefix doesn't affect gd (goto definition ignores count)

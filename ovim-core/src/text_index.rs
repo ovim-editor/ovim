@@ -42,12 +42,57 @@ struct DisplayCheckpoint {
     display_end: usize,
 }
 
+/// Lines up to this many bytes are kept as a string.
+const SHORT_LINE_BYTES: usize = 1000;
+
+/// The text of one line. A rope of its own costs a tree node of about 1 KB
+/// however short the line is, so a short line is kept as a string. A long
+/// line retains a rope so it can share interior nodes with the buffer.
+#[derive(Debug)]
+enum LineText {
+    Short { text: Box<str>, chars: usize },
+    Long(Rope),
+}
+
+impl LineText {
+    fn new(text: RopeSlice<'_>) -> Self {
+        if text.len_bytes() <= SHORT_LINE_BYTES {
+            Self::Short {
+                chars: text.len_chars(),
+                text: String::from(text).into_boxed_str(),
+            }
+        } else {
+            Self::Long(Rope::from(text))
+        }
+    }
+
+    fn slice(&self) -> RopeSlice<'_> {
+        match self {
+            Self::Short { text, .. } => RopeSlice::from(&**text),
+            Self::Long(rope) => rope.slice(..),
+        }
+    }
+
+    fn len_chars(&self) -> usize {
+        match self {
+            Self::Short { chars, .. } => *chars,
+            Self::Long(rope) => rope.len_chars(),
+        }
+    }
+
+    fn len_bytes(&self) -> usize {
+        match self {
+            Self::Short { text, .. } => text.len(),
+            Self::Long(rope) => rope.len_bytes(),
+        }
+    }
+}
+
 /// A stable index of one visible logical line, excluding its terminator.
-/// The rope snapshot shares storage with the buffer; it never copies a long
-/// line into a String. Held snapshots remain valid after subsequent edits.
+/// Long lines use rope storage. Held snapshots remain valid after edits.
 #[derive(Debug)]
 pub struct LineIndex {
-    text: Rope,
+    text: LineText,
     ascii: bool,
     checkpoints: Vec<Checkpoint>,
     specials: Vec<DisplaySpecial>,
@@ -242,7 +287,7 @@ impl LineIndex {
     }
 
     pub fn new(text: RopeSlice<'_>) -> Self {
-        let text = Rope::from(trim_line_terminator(text));
+        let text = LineText::new(trim_line_terminator(text));
         let ascii = text.len_bytes() == text.len_chars();
         let mut index = Self {
             text,
@@ -254,7 +299,7 @@ impl LineIndex {
         };
         if ascii {
             index.graphemes = index.text.len_chars();
-            for (col, ch) in index.text.chars().enumerate() {
+            for (col, ch) in index.text.slice().chars().enumerate() {
                 if ch.is_ascii_control() || crate::display::char_display_width(ch) != 1 {
                     index.specials.push(DisplaySpecial {
                         start: col,
@@ -270,7 +315,7 @@ impl LineIndex {
     }
 
     fn build_suffix(&mut self, start: Checkpoint) {
-        let mut iter = IndexedGraphemes::new(self.text.slice(..), start, self.ascii);
+        let mut iter = IndexedGraphemes::new(self.text.slice(), start, self.ascii);
         while let Some(grapheme) = iter.next() {
             let end = iter.position;
             let chars = end.char_col - grapheme.char_start;
@@ -290,7 +335,7 @@ impl LineIndex {
     }
 
     fn edited(&self, text: RopeSlice<'_>, range: Range<usize>, inserted: &str) -> Self {
-        let text = Rope::from(trim_line_terminator(text));
+        let text = LineText::new(trim_line_terminator(text));
         let ascii = text.len_bytes() == text.len_chars();
         let mut result = Self {
             text,
@@ -400,15 +445,26 @@ impl LineIndex {
         self.is_plain_ascii().then_some(self.len_chars())
     }
     pub fn char_to_byte(&self, col: usize) -> usize {
-        self.text.char_to_byte(col.min(self.len_chars()))
+        let col = col.min(self.len_chars());
+        if self.ascii {
+            return col;
+        }
+        self.text.slice().char_to_byte(col)
     }
     pub fn byte_to_char(&self, byte: usize) -> usize {
-        self.text.byte_to_char(byte.min(self.len_bytes()))
+        let byte = byte.min(self.len_bytes());
+        if self.ascii {
+            return byte;
+        }
+        self.text.slice().byte_to_char(byte)
     }
 
     pub fn utf16_to_char(&self, column: usize) -> usize {
-        self.text
-            .utf16_cu_to_char(column.min(self.text.len_utf16_cu()))
+        if self.ascii {
+            return column.min(self.len_chars());
+        }
+        let text = self.text.slice();
+        text.utf16_cu_to_char(column.min(text.len_utf16_cu()))
     }
 
     fn position_for_grapheme(&self, col: GraphemeCol) -> Checkpoint {
@@ -424,7 +480,7 @@ impl LineIndex {
             .checkpoints
             .partition_point(|p| p.grapheme <= col)
             .saturating_sub(1)];
-        let mut iter = IndexedGraphemes::new(self.text.slice(..), cp, false);
+        let mut iter = IndexedGraphemes::new(self.text.slice(), cp, false);
         while iter.position.grapheme < col {
             if iter.next().is_none() {
                 break;
@@ -446,7 +502,7 @@ impl LineIndex {
             .checkpoints
             .partition_point(|p| p.char_col <= col)
             .saturating_sub(1)];
-        let mut iter = IndexedGraphemes::new(self.text.slice(..), cp, false);
+        let mut iter = IndexedGraphemes::new(self.text.slice(), cp, false);
         while let Some(g) = iter.next() {
             if col < iter.position.char_col {
                 return g.grapheme_col;
@@ -457,7 +513,7 @@ impl LineIndex {
 
     pub fn graphemes_from(&self, col: GraphemeCol) -> IndexedGraphemes<'_> {
         IndexedGraphemes::new(
-            self.text.slice(..),
+            self.text.slice(),
             self.position_for_grapheme(col),
             self.ascii,
         )
@@ -466,7 +522,7 @@ impl LineIndex {
     /// The graphemes before `col`, nearest first (`col - 1`, `col - 2`, ...).
     pub fn graphemes_before(&self, col: GraphemeCol) -> ReverseGraphemes<'_> {
         ReverseGraphemes::new(
-            self.text.slice(..),
+            self.text.slice(),
             self.position_for_grapheme(col),
             self.ascii,
         )
@@ -482,14 +538,22 @@ impl LineIndex {
     /// allocation-free matters for long ASCII words.
     pub fn grapheme_first_char(&self, col: GraphemeCol) -> Option<char> {
         let char_col = self.grapheme_to_char(col).0;
-        (char_col < self.len_chars()).then(|| self.text.char(char_col))
+        if char_col >= self.len_chars() {
+            return None;
+        }
+        Some(match &self.text {
+            LineText::Short { text, .. } if self.ascii => text.as_bytes()[char_col] as char,
+            text => text.slice().char(char_col),
+        })
     }
 
     pub fn slice_chars(&self, range: Range<usize>) -> String {
         let start = range.start.min(self.len_chars());
-        self.text
-            .slice(start..range.end.min(self.len_chars()).max(start))
-            .to_string()
+        let end = range.end.min(self.len_chars()).max(start);
+        match &self.text {
+            LineText::Short { text, .. } if self.ascii => text[start..end].to_string(),
+            text => text.slice().slice(start..end).to_string(),
+        }
     }
 
     fn display_checkpoints(&self, tab_width: usize) -> Arc<Vec<DisplayCheckpoint>> {
@@ -658,6 +722,53 @@ mod tests {
     }
 
     #[test]
+    fn edited_unicode_line_crosses_the_storage_threshold_in_both_directions() {
+        let short = format!("{}é😀", "a".repeat(SHORT_LINE_BYTES - 6));
+        let mut buffer = Buffer::new_from_str(&format!("{short}\r\n"));
+        let initial = buffer.line_index(0);
+        assert!(matches!(initial.text, LineText::Short { .. }));
+        assert_eq!(initial.len_bytes(), SHORT_LINE_BYTES);
+
+        let insertion_col = initial.len_chars() - 1;
+        buffer.insert_text_at(0, CharCol(insertion_col), "\u{301}");
+        let grown = buffer.line_index(0);
+        assert!(matches!(grown.text, LineText::Long(_)));
+        let long = format!("{}é\u{301}😀", "a".repeat(SHORT_LINE_BYTES - 6));
+
+        buffer.delete_range(0, CharCol(insertion_col), 0, CharCol(insertion_col + 1));
+        let shrunk = buffer.line_index(0);
+        assert!(matches!(shrunk.text, LineText::Short { .. }));
+
+        for (index, expected) in [(&initial, &short), (&grown, &long), (&shrunk, &short)] {
+            assert_eq!(index.slice_chars(0..usize::MAX), *expected);
+            let rope = Rope::from_str(expected);
+            for col in insertion_col..=rope.len_chars() {
+                assert_eq!(index.char_to_byte(col), rope.char_to_byte(col));
+            }
+            for byte in insertion_col..=rope.len_bytes() {
+                assert_eq!(index.byte_to_char(byte), rope.byte_to_char(byte));
+            }
+            for column in insertion_col..=rope.len_utf16_cu() {
+                assert_eq!(index.utf16_to_char(column), rope.utf16_cu_to_char(column));
+            }
+            assert_eq!(
+                index
+                    .graphemes_before(GraphemeCol(index.grapheme_count()))
+                    .collect::<Vec<_>>(),
+                expected
+                    .graphemes(true)
+                    .rev()
+                    .enumerate()
+                    .map(|(offset, grapheme)| {
+                        let col = index.grapheme_count() - offset - 1;
+                        (GraphemeCol(col), grapheme.chars().next().unwrap())
+                    })
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
     fn rope_chunk_seams_preserve_arbitrary_grapheme_context() {
         let text = format!(
             "{}{}{}{}",
@@ -792,6 +903,37 @@ mod tests {
     }
 
     #[test]
+    fn a_scan_over_many_lines_does_not_keep_an_index_for_each() {
+        let rope = Rope::from_str(&"line\n".repeat(CACHED_LINES * 2));
+        let mut cache = TextIndexCache::default();
+        for line in 0..CACHED_LINES * 2 {
+            cache.line(&rope, line);
+        }
+        assert!(cache.lines.len() <= CACHED_LINES);
+    }
+
+    #[test]
+    fn lines_read_right_after_an_edit_above_many_cached_lines() {
+        let text: String = (0..1000).map(|n| format!("line {n}\n")).collect();
+        let mut buffer = Buffer::new_from_str(&text);
+        for line in 0..1000 {
+            buffer.line_index(line);
+        }
+        buffer.delete_range(0, CharCol(0), 1, CharCol(0));
+        assert_eq!(buffer.line_index(0).slice_chars(0..usize::MAX), "line 1");
+        assert_eq!(
+            buffer.line_index(998).slice_chars(0..usize::MAX),
+            "line 999"
+        );
+        buffer.insert_text_at(0, CharCol(0), "new\n");
+        assert_eq!(buffer.line_index(1).slice_chars(0..usize::MAX), "line 1");
+        assert_eq!(
+            buffer.line_index(999).slice_chars(0..usize::MAX),
+            "line 999"
+        );
+    }
+
+    #[test]
     fn bounded_visible_slice_reports_source_origins_and_partial_cells() {
         let index = LineIndex::from_text("a\t中e\u{301}z");
         let slice = index.visible_slice(2, 3, 4);
@@ -895,8 +1037,21 @@ impl PendingTextEdit {
     }
 }
 
+/// Lines kept at most. A file up to this size keeps the index of every line
+/// it has laid out, which a rebuild of the wrap map after a resize reuses. A
+/// scan over a larger file starts the cache again here, so that it does not
+/// keep an index per line.
+pub(crate) const CACHED_LINES: usize = 32 * 1024;
+/// After an edit that adds or removes lines, this many cached lines below it
+/// move to their new line number. More than this are dropped, so a command
+/// that makes many such edits does not move the whole cache for each.
+const MOVED_LINES: usize = 256;
+
 impl TextIndexCache {
     pub(crate) fn line(&mut self, rope: &Rope, line: usize) -> Arc<LineIndex> {
+        if self.lines.len() >= CACHED_LINES && !self.lines.contains_key(&line) {
+            self.lines.clear();
+        }
         self.lines
             .entry(line)
             .or_insert_with(|| {
@@ -944,10 +1099,12 @@ impl TextIndexCache {
             // Structural edits may shift the cached row keys; ordinary local
             // typing never visits the rest of this map.
             let tail = self.lines.split_off(&edit.start_line);
-            for (line, index) in tail {
-                if line > edit.end_line {
-                    self.lines
-                        .insert(line - old_line_count + new_line_count, index);
+            if tail.len() <= MOVED_LINES {
+                for (line, index) in tail {
+                    if line > edit.end_line {
+                        self.lines
+                            .insert(line - old_line_count + new_line_count, index);
+                    }
                 }
             }
         }

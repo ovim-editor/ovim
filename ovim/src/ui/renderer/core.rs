@@ -4,7 +4,7 @@ use anyhow::Result;
 use crossterm::cursor::SetCursorStyle;
 use crossterm::terminal::SetTitle;
 use ratatui::{
-    backend::CrosstermBackend,
+    backend::{Backend, CrosstermBackend},
     layout::Rect,
     style::{Color, Modifier, Style},
     Frame, Terminal as RatatuiTerminal,
@@ -949,7 +949,7 @@ impl Renderer {
             // Ratatui's cell buffer. A tab/focus transition can invalidate or
             // restore them independently, so reset both the physical surface
             // and Ratatui's back buffer before re-emitting visible images.
-            self.terminal.clear()?;
+            self.clear_surface()?;
         }
         editor.render_cache.terminal_image_support = self.image_renderer.is_enabled();
         editor.render_cache.terminal_images_require_software_cursor =
@@ -970,13 +970,22 @@ impl Renderer {
         Ok(())
     }
 
+    fn clear_surface(&mut self) -> Result<()> {
+        // Terminal::clear queries stdin to preserve the cursor. The event reader
+        // can consume that reply, and our next fullscreen frame places the cursor.
+        self.terminal.backend_mut().clear()?;
+        self.terminal.current_buffer_mut().reset();
+        // The blank frame becomes the diff baseline. Ratatui resets the other buffer.
+        self.terminal.swap_buffers();
+        Ok(())
+    }
+
     /// Clear the screen and invalidate terminal-owned presentation state.
     /// A child process may have changed the cursor style or window title.
     pub fn clear(&mut self) -> Result<()> {
         self.last_cursor_style = None;
         self.last_title.clear();
-        self.terminal.clear()?;
-        Ok(())
+        self.clear_surface()
     }
 }
 

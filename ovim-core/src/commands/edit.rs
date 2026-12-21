@@ -1,16 +1,19 @@
 //! Line-range editing commands: a bare range (go to line), `:d`, `:y`, `:j`,
-//! `:sort`, `:t`/`:copy`, `:m`/`:move`, `:u`, `:red` and `:normal`.
+//! `:sort`, `:t`/`:copy`, `:m`/`:move`, `:left`, `:center`, `:right`,
+//! `:mark`/`:k`, `:u`, `:red` and `:normal`.
 //!
 //! Cursor placement follows vim (checked with `nvim --clean --headless`):
 //! `:d`, `:j` and `:sort` leave it on the first non-blank of the resulting
-//! line, `:t` and `:m` on column 0 of the last copied or moved line, `:y`
-//! does not move it.
+//! line, `:t` and `:m` on the first non-blank of the last copied or moved
+//! line, `:left`, `:center` and `:right` on the first non-blank of the line
+//! it was on, `:y` and `:mark` do not move it.
 
 use super::parse::{self, ParseError};
 use super::range::{self, LineRange};
 use super::Ex;
 use crate::command_result::{err, ok, ok_silent, CommandResult};
 use crate::editor::{Editor, InputHandler, RegisterType};
+use crate::indentation::{leading_str, visual_width};
 use crate::unicode::{CharCol, GraphemeCol};
 
 /// Place the cursor on 0-based `line` at its first non-blank character.
@@ -59,16 +62,13 @@ pub(super) fn insert_lines_below(buffer: &mut crate::buffer::Buffer, after: usiz
     }
 }
 
-/// A bare range: go to its last line (clamped like vim, which does not
-/// report an error for `:999`).
+/// A bare range: go to the first non-blank of its last line, as `{count}G`
+/// does (clamped like vim, which does not report an error for `:999`).
 pub(super) fn goto_line(editor: &mut Editor, ex: &Ex) -> CommandResult {
     if let Some(range) = ex.range {
         let last = range::last_line(editor);
         let line = range.end.clamp(1, last.max(1));
-        editor
-            .buffer_mut()
-            .cursor_mut()
-            .set_position(line - 1, GraphemeCol::ZERO);
+        cursor_to_first_non_blank(editor, line - 1);
     }
     ok_silent()
 }
@@ -384,6 +384,7 @@ pub(super) fn copy(editor: &mut Editor, ex: &Ex) -> CommandResult {
             buffer
                 .cursor_mut()
                 .set_position(dest + count - 1, GraphemeCol::ZERO);
+            crate::editor::Motions::first_non_blank(buffer);
         },
         None,
     );
@@ -417,10 +418,106 @@ pub(super) fn move_lines(editor: &mut Editor, ex: &Ex) -> CommandResult {
             buffer
                 .cursor_mut()
                 .set_position(target + count - 1, GraphemeCol::ZERO);
+            crate::editor::Motions::first_non_blank(buffer);
         },
         None,
     );
     ok(format!("{count} line{} moved", plural(count)))
+}
+
+/// Where `:left`, `:center` and `:right` put the text of a line.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+/// `:[range]le[ft] [indent]`, `:[range]ce[nter] [width]` and
+/// `:[range]ri[ght] [width]`: set the indent of each line so its text starts
+/// at `indent`, or is centred in or ends at `width` columns. The width
+/// defaults to the wrap width (`EditorOptions::wrap_width`). Only the indent changes:
+/// white space after the text stays, and `:center` and `:right` skip blank lines.
+pub(super) fn align(editor: &mut Editor, ex: &Ex, how: Align) -> CommandResult {
+    if !editor.buffer().is_modifiable() {
+        return unmodifiable();
+    }
+    let argument = ex.args.trim();
+    let number = match argument.parse::<usize>() {
+        // Bound user-supplied padding before allocating a string per line.
+        Ok(number) if number > u16::MAX as usize => {
+            return err("E487: Argument must be between 0 and 65535")
+        }
+        Ok(number) => Some(number),
+        Err(_) if argument.is_empty() => None,
+        Err(_) => return err(format!("E488: Trailing characters: {argument}")),
+    };
+    let width = number
+        .filter(|width| *width > 0)
+        .unwrap_or_else(|| editor.options.wrap_width());
+    let (start, end) = ex.range.expect("line-range command").indexes();
+    let end = end.min(editor.buffer().line_count().saturating_sub(1));
+    let options = editor.indent_options();
+    let cursor_line = editor.buffer().cursor().line();
+    editor.record_operation(
+        |buffer| {
+            for line in start..=end {
+                let indent = match how {
+                    Align::Left => number.unwrap_or(0),
+                    Align::Center | Align::Right => {
+                        let Some(text) = buffer.line_text(line) else {
+                            continue;
+                        };
+                        let leading = leading_str(&text);
+                        let through_text = text.trim_end_matches([' ', '\t']);
+                        // Measured from the indent, so a tab inside the text
+                        // keeps the width it has on screen.
+                        let text_width = visual_width(through_text, options.tab_width)
+                            .saturating_sub(visual_width(leading, options.tab_width));
+                        if text_width == 0 {
+                            continue;
+                        }
+                        let room = width.saturating_sub(text_width);
+                        if how == Align::Center {
+                            room / 2
+                        } else {
+                            room
+                        }
+                    }
+                };
+                buffer.set_indent_width_at(line, indent, options);
+            }
+            buffer
+                .cursor_mut()
+                .set_position(cursor_line, GraphemeCol::ZERO);
+            crate::editor::Motions::first_non_blank(buffer);
+        },
+        None,
+    );
+    ok_silent()
+}
+
+/// `:[range]ma[rk] {a-zA-Z}` and `:[range]k{a-zA-Z}`: set the mark at the
+/// first non-blank of the last line of the range. The cursor does not move.
+pub(super) fn mark(editor: &mut Editor, ex: &Ex) -> CommandResult {
+    let mut names = ex.args.chars();
+    let name = match (names.next(), names.next()) {
+        (None, _) => return err("E471: Argument required"),
+        (Some(name), None) if name.is_ascii_alphabetic() => name,
+        (Some(_), None) => return err("E191: Argument must be a letter or forward/backward quote"),
+        (Some(_), Some(_)) => return err(format!("E488: Trailing characters: {}", ex.args)),
+    };
+    let (_, line) = ex.range.expect("line-range command").indexes();
+    let line = line.min(editor.buffer().line_count().saturating_sub(1));
+    let cursor = *editor.buffer().cursor();
+    cursor_to_first_non_blank(editor, line);
+    let set = editor.set_mark(name);
+    *editor.buffer_mut().cursor_mut() = cursor;
+    if set {
+        ok_silent()
+    } else {
+        err("E191: Argument must be a letter or forward/backward quote")
+    }
 }
 
 /// `:[range]p[rint]`: show the lines; the cursor goes to the last one.

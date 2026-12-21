@@ -130,3 +130,30 @@ fn visual_scroll_refreshes_same_line_edit_before_using_row_counts() {
     assert_eq!(editor.scroll_offset(), 0);
     assert_eq!(editor.scroll_subrow(), 1);
 }
+
+#[test]
+fn large_files_defer_only_plain_single_row_layouts() {
+    let mut text = "plain\na\tb\n中文\n12345678\n".to_string();
+    text.push_str(&"plain\n".repeat(crate::text_index::CACHED_LINES));
+    let mut editor = Editor::with_content(&text);
+    editor.options.wrap = true;
+    editor.ensure_wrap_map(8);
+    let map = editor.wrap_map().unwrap();
+    assert!(map.line_layout(0).is_none());
+    assert!(map.line_layout(1).is_some());
+    assert!(map.line_layout(2).is_some());
+    assert!(map.line_layout(3).is_some());
+    assert_eq!(map.logical_to_visual(4), 4);
+    assert_eq!(
+        editor.cursor_visual_position(0, GraphemeCol(3)),
+        Some((0, 3))
+    );
+
+    editor.buffer_mut().insert_text_at(0, CharCol(5), " text");
+    editor.ensure_wrap_map(8);
+    let map = editor.wrap_map().unwrap();
+    assert_eq!(map.visual_lines_for(0), 2);
+    assert_eq!(map.logical_to_visual(4), 5);
+    assert!(map.line_layout(0).is_some());
+    assert!(map.line_layout(4).is_none());
+}

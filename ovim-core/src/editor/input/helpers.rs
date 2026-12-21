@@ -241,9 +241,19 @@ pub fn insert_newline(editor: &mut Editor) -> Result<()> {
         _ => None,
     };
     let text_after_cursor: String = line_text.chars().skip(char_col.0).collect();
-    let split_pair = !cursor_inside_indent
+    let before_closer = !cursor_inside_indent
         && matching_close.is_some_and(|close| text_after_cursor.starts_with(close));
+    // `{|}` is a pair to split. In `(a, b|)` only the closer moves down.
+    let adjacent =
+        opening_delimiter.is_some_and(|open| text_before_cursor.trim_end().ends_with(open));
+    let split_pair = before_closer && adjacent;
     let base_indent = split_pair.then(|| inherited_indent(&line_text, 0, options));
+    // A closer that moves down alone lines up with the line that opened it.
+    let indent = if before_closer && !adjacent {
+        inherited_indent(&line_text, 0, options)
+    } else {
+        indent
+    };
 
     // When Enter splits an adjacent delimiter pair, keep the insertion point
     // on an indented middle line and align the existing closer with the base.
@@ -1061,6 +1071,44 @@ pub fn paste_moving_past(editor: &mut Editor, count: usize, after: bool) -> Resu
     };
     editor.set_repeat_action(repeat);
     Ok(())
+}
+
+/// `]p` (`after`) and `[p`, `[P`, `]P`: put like `p` and `P`, with linewise
+/// text shifted so that its first line gets the indent of the cursor line.
+/// The other lines keep their indent relative to the first.
+pub fn paste_matching_indent(editor: &mut Editor, count: usize, after: bool) -> Result<()> {
+    let register = editor.pending_register();
+    let (text, reg_type) = editor.get_from_register_with_type();
+    let text = if reg_type == RegisterType::Line {
+        let options = editor.indent_options();
+        let cursor_line = editor.buffer().cursor().line();
+        let target = editor
+            .buffer()
+            .line_text(cursor_line)
+            .map_or(0, |line| leading_width(&line, options.tab_width));
+        let source = text
+            .lines()
+            .next()
+            .map_or(0, |line| leading_width(line, options.tab_width));
+        text.split_inclusive('\n')
+            .map(|line| {
+                let body = line.trim_start_matches([' ', '\t']);
+                if body.trim_end().is_empty() {
+                    return line.to_string();
+                }
+                let width = leading_width(line, options.tab_width);
+                let indent = (width + target).saturating_sub(source);
+                options.encode_indent(indent) + body
+            })
+            .collect()
+    } else {
+        text
+    };
+    if after {
+        paste_text_after(editor, text, reg_type, register, count)
+    } else {
+        paste_text_before(editor, text, reg_type, register, count)
+    }
 }
 
 pub fn paste_before(editor: &mut Editor, count: usize) -> Result<()> {

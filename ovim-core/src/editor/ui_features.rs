@@ -378,13 +378,15 @@ impl Editor {
         self.editing.substitute_matches = matches;
         self.editing.substitute_match_index = 0;
         self.editing.substitute_pattern = Some(pattern);
-        if !self.editing.substitute_matches.is_empty() {
+        self.show_substitute_match();
+    }
+
+    fn show_substitute_match(&mut self) {
+        if let Some(&(line, col, _, _)) = self.current_substitute_match() {
             self.mode = Mode::SubstituteConfirm;
-            // Move cursor to first match
-            let (line, col, _, _) = self.editing.substitute_matches[0];
-            self.buffer_mut()
-                .cursor_mut()
-                .set_position(line, GraphemeCol(col));
+            self.buffer_mut().set_cursor_char_col(line, CharCol(col));
+        } else {
+            self.end_substitute_confirm();
         }
     }
 
@@ -440,10 +442,11 @@ impl Editor {
                     replacement.chars().count() as isize - (end_col as isize - start_col as isize);
                 if delta != 0 {
                     for m in self.editing.substitute_matches.iter_mut().skip(next) {
-                        if m.0 == line {
-                            m.1 = (m.1 as isize + delta).max(0) as usize;
-                            m.2 = (m.2 as isize + delta).max(0) as usize;
+                        if m.0 != line {
+                            break;
                         }
+                        m.1 = m.1.saturating_add_signed(delta);
+                        m.2 = m.2.saturating_add_signed(delta);
                     }
                 }
             } else {
@@ -464,33 +467,14 @@ impl Editor {
                 }
             }
 
-            self.editing.substitute_match_index += 1;
-            if self.editing.substitute_match_index >= self.editing.substitute_matches.len() {
-                self.end_substitute_confirm();
-            } else {
-                // Move cursor to next match
-                let (next_line, next_col, _, _) =
-                    self.editing.substitute_matches[self.editing.substitute_match_index];
-                self.buffer_mut()
-                    .cursor_mut()
-                    .set_position(next_line, GraphemeCol(next_col));
-            }
+            self.skip_substitute();
         }
     }
 
     /// Skips the current match and moves to the next
     pub fn skip_substitute(&mut self) {
         self.editing.substitute_match_index += 1;
-        if self.editing.substitute_match_index >= self.editing.substitute_matches.len() {
-            self.end_substitute_confirm();
-        } else {
-            // Move cursor to next match
-            let (line, col, _, _) =
-                self.editing.substitute_matches[self.editing.substitute_match_index];
-            self.buffer_mut()
-                .cursor_mut()
-                .set_position(line, GraphemeCol(col));
-        }
+        self.show_substitute_match();
     }
 
     /// Confirms all remaining substitutions

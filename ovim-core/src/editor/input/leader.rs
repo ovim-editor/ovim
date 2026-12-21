@@ -104,7 +104,7 @@ fn handle_first_leader_key(editor: &mut Editor, key: char) -> Result<()> {
             editor.set_input_state(InputState::Leader { keys: vec!['t'] });
         }
         'c' => {
-            // <Space>c... - Code actions/call hierarchy prefix
+            // <Space>c... - Code actions, format, call hierarchy, code lens
             editor.set_input_state(InputState::Leader { keys: vec!['c'] });
         }
         's' => {
@@ -366,6 +366,11 @@ fn handle_leader_sequence(editor: &mut Editor, keys: &[char], next_key: char) ->
         (&['c'], 'a') => {
             // <Space>ca - Code actions
             editor.request_code_actions();
+            editor.reset_input_state();
+        }
+        (&['c'], 'f') => {
+            // <Space>cf - Format the document through the language server
+            editor.request_format_document();
             editor.reset_input_state();
         }
         (&['c'], 'i') => {

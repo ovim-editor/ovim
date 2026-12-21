@@ -2,7 +2,7 @@
 """Run key sequences in nvim and in ovim and compare the results.
 
     tools/nvim_parity.py compare CASES   print every case where the two differ
-    tools/nvim_parity.py rows CASES      print rows for ovim/tests/nvim_parity_test.rs
+    tools/nvim_parity.py rows CASES      print rows for ovim/tests/regressions/nvim_parity_test.rs
 
 CASES is a text file with one case per line, `FIXTURE<TAB>keys`, where
 FIXTURE names one of the texts below and keys use Vim notation (`<Esc>`,
@@ -38,7 +38,7 @@ import time
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OVIM = os.environ.get("OVIM", os.path.join(REPO, "target", "debug", "ovim"))
 
-# Keep in step with the constants in ovim/tests/nvim_parity_test.rs.
+# Keep in step with the constants in ovim/tests/regressions/nvim_parity_test.rs.
 FIXTURES = {
     "A": "one two three four five\nsecond (a, b) line\nthird\n",
     "B": 'fn main() {\n    let x = foo(bar, "baz qux");\n    if x { y(); }\n}\n\n'
@@ -97,6 +97,7 @@ def run_ovim(text, keys, workdir, session):
     with open(path, "w") as file:
         file.write(text)
     env = dict(os.environ, HOME=os.path.join(workdir, "home"))
+    env.pop("OVIM_SYSTEM_CLIPBOARD", None)
     os.makedirs(env["HOME"], exist_ok=True)
 
     def ovim(*arguments):

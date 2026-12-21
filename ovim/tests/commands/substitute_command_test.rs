@@ -310,3 +310,45 @@ fn case_changing_tokens_apply_when_confirming() {
     test.keys("a");
     assert_eq!(test.buffer_content(), "AXb AXb\n");
 }
+
+#[test]
+fn substitute_can_use_ampersand_and_exclamation_as_delimiters() {
+    let mut test = EditorTest::new("foo foo\nbar bar");
+    test.command("s&foo&bar&g");
+    test.command("2s!bar!baz!");
+    assert_eq!(test.buffer_content(), "bar bar\nbaz bar\n");
+}
+
+#[test]
+fn global_repeats_the_last_substitution_only_on_selected_lines() {
+    let mut test = EditorTest::new("foo\nkeep foo\npick foo foo");
+    test.command("s/foo/bar/g");
+    test.command("g/pick/s");
+    assert_eq!(test.buffer_content(), "bar\nkeep foo\npick bar foo\n");
+}
+
+#[test]
+fn global_substitute_count_does_not_edit_selected_lines() {
+    let mut test = EditorTest::new("pick foo foo\nkeep foo\npick foo");
+    test.command("g/pick/s/foo/bar/gn");
+    assert_eq!(test.buffer_content(), "pick foo foo\nkeep foo\npick foo\n");
+    assert_eq!(test.editor.status_message(), "3 matches on 2 lines");
+}
+
+#[test]
+fn global_confirmation_visits_only_selected_matches_in_grapheme_columns() {
+    let mut test = EditorTest::new("e\u{301} foo foo\nskip foo\ne\u{301} foo");
+    test.keys(":g/^e/s/foo/X/gc<CR>");
+    test.assert_mode(ovim::mode::Mode::SubstituteConfirm);
+    test.assert_cursor(0, 2);
+    test.keys("y");
+    test.assert_cursor(0, 4);
+    test.keys("n");
+    test.assert_cursor(2, 2);
+    test.keys("y");
+    test.assert_mode(ovim::mode::Mode::Normal);
+    assert_eq!(
+        test.buffer_content(),
+        "e\u{301} X foo\nskip foo\ne\u{301} X\n"
+    );
+}

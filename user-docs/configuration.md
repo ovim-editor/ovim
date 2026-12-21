@@ -69,8 +69,13 @@ precedence.
 
 Inside ovim, use `=` for a fast structural reindent. It understands paired
 delimiters, ignores delimiters in comments and strings, and normalizes the
-selected indentation to the buffer's effective policy. Use `gq` or `:format`
-for full-document formatting through the active language server.
+selected indentation to the buffer's effective policy. Use `<Space>cf` or
+`:format` for full-document formatting through the active language server.
+
+To rewrap prose and comments, use `gq` with a motion: `gqip` for the paragraph
+under the cursor, `gqq` for the line, `gq` on a selection. Lines break at
+`textwidth` and at most at 80 columns. A comment keeps its marker on every
+line, and a list item keeps its indent.
 
 For repositories, the complementary layers are:
 

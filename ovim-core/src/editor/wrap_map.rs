@@ -15,8 +15,9 @@ pub struct IndexedWrapLine {
 /// exceeds the available width. This structure precomputes the mapping
 /// so rendering and scrolling can work in visual-line space.
 ///
-/// Production maps retain shared [`IndexedLineLayout`] geometry for the
-/// renderers. Legacy constructors use [`crate::wrap::visual_line_count`],
+/// Production maps share [`IndexedLineLayout`] geometry with the renderers.
+/// In large files, short plain lines need only their row count until drawn.
+/// Legacy constructors use [`crate::wrap::visual_line_count`],
 /// which remains an independent oracle for source-text wrapping tests.
 #[derive(Debug, Clone)]
 pub struct WrapMap {
@@ -278,9 +279,28 @@ impl WrapMap {
         tab_width: usize,
         version: usize,
     ) -> Self {
+        Self::from_optional_layouts(
+            layouts.into_iter().map(Some).collect(),
+            width,
+            tab_width,
+            version,
+        )
+    }
+
+    /// A missing layout here denotes a plain line known to fit on one row.
+    pub(super) fn from_optional_layouts(
+        layouts: Vec<Option<IndexedWrapLine>>,
+        width: usize,
+        tab_width: usize,
+        version: usize,
+    ) -> Self {
         let counts: Vec<usize> = layouts
             .iter()
-            .map(|entry| entry.layout.row_count().max(1))
+            .map(|entry| {
+                entry
+                    .as_ref()
+                    .map_or(1, |entry| entry.layout.row_count().max(1))
+            })
             .collect();
         Self {
             row_index: RowIndex::new(&counts),
@@ -288,7 +308,7 @@ impl WrapMap {
             last_recomputed_lines: counts.len(),
             source_buffer_id: None,
             visual_counts: counts,
-            layouts: layouts.into_iter().map(Some).collect(),
+            layouts,
             wrap_width: width.max(1),
             tab_width: tab_width.max(1),
             buffer_version: version,

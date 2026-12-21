@@ -1,4 +1,4 @@
-use super::{Editor, Operator};
+use super::{Editor, LastSubstitute, Operator};
 use crate::editor::Search;
 use crate::unicode::{char_to_grapheme_col, grapheme_count, grapheme_to_char_col, GraphemeCol};
 
@@ -109,6 +109,14 @@ impl Editor {
     /// Clears the current search (stops highlighting)
     pub fn clear_search_highlight(&mut self) {
         self.search.current_search = None;
+    }
+
+    pub(crate) fn last_substitute(&self) -> Option<&LastSubstitute> {
+        self.search.last_substitute.as_ref()
+    }
+
+    pub(crate) fn set_last_substitute(&mut self, substitute: LastSubstitute) {
+        self.search.last_substitute = Some(substitute);
     }
 
     /// Makes `pattern` the last search pattern, as `:s` and `:g` do: the `/`

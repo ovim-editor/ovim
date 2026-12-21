@@ -216,7 +216,7 @@ pub use quickfix::{LocationList, QuickfixEntry, QuickfixEntryType, QuickfixList}
 pub use register::{RegisterManager, RegisterType};
 pub use render_cache::{ChatLink, CodeLensHitTarget, RenderCache};
 pub use search::Search;
-pub use search_context::{SearchContext, VisualSearchState};
+pub use search_context::{LastSubstitute, SearchContext, VisualSearchState};
 pub use services::EditorServices;
 pub use single_line_input::SingleLineInput;
 pub use snippet_session::SnippetSession;
@@ -411,6 +411,15 @@ impl Default for EditorOptions {
 }
 
 impl EditorOptions {
+    /// The width that `gq` breaks lines at and that `:center` and `:right`
+    /// align to: `'textwidth'`, and at most 80 columns. `'textwidth'` is the
+    /// width of the text column on screen, which is wider than prose should
+    /// be unless it was set for prose.
+    pub fn wrap_width(&self) -> usize {
+        const WIDEST: usize = 80;
+        self.textwidth.map_or(WIDEST, |width| width.min(WIDEST))
+    }
+
     /// Snapshot the indentation-related options for one editing operation.
     pub fn indent_options(&self) -> crate::indentation::IndentOptions {
         crate::indentation::IndentOptions {

@@ -272,3 +272,17 @@ async fn global_bar_write_writes_the_file() {
 
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "x\n");
 }
+
+#[test]
+fn global_delete_keeps_disjoint_runs_in_register_order_and_undoes_once() {
+    let original = "x1\nx2\nkeep\nx3\nx4\n留\nx5\n";
+    let mut test = EditorTest::new(original);
+    test.command("g/^x/d");
+    assert_eq!(test.buffer_content(), "keep\n留\n");
+    assert_eq!(
+        test.get_register_content('"').unwrap(),
+        "x1\nx2\nx3\nx4\nx5\n"
+    );
+    test.keys("u");
+    assert_eq!(test.buffer_content(), original);
+}

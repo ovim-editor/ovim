@@ -423,3 +423,16 @@ fn test_g_tilde_tilde_toggle_line() {
 
     assert!(test.buffer_content().contains("hEllO wOrlD"));
 }
+
+#[test]
+fn joins_preserve_nonbreaking_spaces_and_place_the_cursor_on_a_grapheme() {
+    let mut test = EditorTest::new("a\n \t\u{a0}b\n");
+    test.keys("J");
+    assert_eq!(test.buffer_content(), "a \u{a0}b\n");
+    test.assert_cursor(0, 1);
+
+    let mut test = EditorTest::new("a\n\u{301}b\n");
+    test.keys("gJ");
+    assert_eq!(test.buffer_content(), "a\u{301}b\n");
+    test.assert_cursor(0, 0);
+}

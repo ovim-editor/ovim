@@ -239,6 +239,74 @@ impl LexicalProfile {
     }
 }
 
+/// What the lines of `buffer` can start with, for `gq`. Markdown and files
+/// of an unknown type are prose. An unknown type gets the two most common
+/// comment markers.
+pub(crate) fn comment_leaders(buffer: &Buffer) -> crate::reflow::Leaders {
+    let language = buffer
+        .file_path()
+        .and_then(LanguageRegistry::detect_from_path);
+    let profile = LexicalProfile::for_language(language);
+    match language {
+        None => crate::reflow::Leaders {
+            line_comments: HCL_LINE,
+            star_continues_comment: false,
+            code: false,
+        },
+        // `>` starts a quote, which keeps it on every line as a comment does.
+        Some(Language::Markdown) => crate::reflow::Leaders {
+            line_comments: &[">"],
+            star_continues_comment: false,
+            code: false,
+        },
+        Some(_) => crate::reflow::Leaders {
+            line_comments: profile.line_comments,
+            star_continues_comment: profile
+                .block_comments
+                .iter()
+                .any(|(start, _)| *start == "/*"),
+            code: true,
+        },
+    }
+}
+
+/// Determine which selected lines can be reflowed as comments. Scan from
+/// the start so a selection inside a literal or block has the same context
+/// as a whole-file operation.
+pub(crate) fn reflowable_comments(buffer: &Buffer, first: usize, last: usize) -> Vec<bool> {
+    let language = buffer
+        .file_path()
+        .and_then(LanguageRegistry::detect_from_path);
+    let profile = LexicalProfile::for_language(language);
+    let mut lexer = LexState::default();
+    let mut eligible = Vec::with_capacity(last + 1 - first);
+    for index in 0..=last {
+        let line = buffer.line_text(index).unwrap_or_default();
+        if index >= first {
+            let body = line.trim_start_matches([' ', '\t']);
+            let comment = match &lexer.multiline {
+                Some(MultilineContext::Literal { .. }) => false,
+                Some(MultilineContext::BlockComment { start, end, .. }) => {
+                    *start == "/*" && body.starts_with('*') && !body.contains(end)
+                }
+                None => {
+                    profile
+                        .line_comments
+                        .iter()
+                        .any(|marker| body.starts_with(marker))
+                        && !profile
+                            .block_comments
+                            .iter()
+                            .any(|(start, _)| body.starts_with(start))
+                }
+            };
+            eligible.push(comment);
+        }
+        scan_line(&line, profile, &mut lexer);
+    }
+    eligible
+}
+
 fn scan_line(line: &str, profile: LexicalProfile, state: &mut LexState) -> LineScan {
     let bytes = line.as_bytes();
     let mut scan = LineScan {
@@ -511,6 +579,19 @@ mod tests {
         assert!(result[1].delimiters.is_empty());
         assert!(result[2].delimiters.is_empty());
         assert_eq!(result[3].delimiters, vec![Delimiter::Close('}')]);
+    }
+
+    #[test]
+    fn reflow_only_changes_comments_in_a_partial_selection() {
+        let mut buffer = Buffer::new_from_str(
+            "let s = r#\"\n// literal one\n// literal two\n\"#;\n * pointer = 1;\n/*\n * block one\n * block two\n */\n// real one\n// real two\n",
+        );
+        buffer.set_file_path("main.rs".to_string());
+        crate::reflow::reflow_lines(&mut buffer, 1, 10, 40, 4);
+        assert_eq!(
+            buffer.rope().to_string(),
+            "let s = r#\"\n// literal one\n// literal two\n\"#;\n * pointer = 1;\n/*\n * block one block two\n */\n// real one real two\n"
+        );
     }
 
     #[test]

@@ -116,7 +116,7 @@ pub(crate) fn parse(line: &str) -> Result<ParsedCmd<'_>, ParseError> {
     let command = table::lookup(name).ok_or(ParseError::Unknown)?;
 
     let (bang, after_bang) = match after_name.strip_prefix('!') {
-        Some(_) if command.shell_bang => (false, after_name),
+        Some(_) if command.shell_bang || command.args == ArgKind::Substitute => (false, after_name),
         Some(rest) if name != "!" => {
             if !command.bang {
                 return Err(ParseError::NoBang);
@@ -148,6 +148,11 @@ fn name_length(text: &str) -> usize {
     }
     if !first.is_ascii_alphabetic() {
         return 0;
+    }
+    // `:k` takes its mark without a space (`:ka`). `:kee[pmarks]` and its
+    // relatives are the only other commands that start with `k`.
+    if first == 'k' && !text.starts_with("kee") {
+        return 1;
     }
     let user_style = first.is_ascii_uppercase();
     text.find(|c: char| !(c.is_ascii_alphabetic() || (user_style && c.is_ascii_digit())))

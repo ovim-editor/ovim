@@ -68,7 +68,8 @@ async fn test_leader_save_mapping_writes_file() {
 fn test_leader_format_mapping_queues_format_action() {
     let mut test = EditorTest::new("fn main() {}\n");
 
-    InputHandler::execute_command_string(&mut test.editor, "nnoremap <leader>f gq").unwrap();
+    InputHandler::execute_command_string(&mut test.editor, "nnoremap <leader>f :format<CR>")
+        .unwrap();
     test.keys("<Space>f");
 
     assert!(test.editor.pending_intents().format_document);
@@ -104,4 +105,14 @@ fn test_command_mode_mapping_executes_rhs() {
     test.keys(":jj");
 
     test.assert_mode(Mode::Normal);
+}
+
+#[test]
+fn document_formatting_and_paragraph_reflow_have_distinct_bindings() {
+    let mut test = EditorTest::new("first line\nsecond line\n");
+    test.keys("gqip");
+    assert_eq!(test.buffer_content(), "first line second line\n");
+    assert!(!test.editor.pending_intents().format_document);
+    test.keys("<Space>cf");
+    assert!(test.editor.pending_intents().format_document);
 }

@@ -172,7 +172,7 @@ async fn main() -> Result<()> {
     }
     // A script's yank must not replace what the user copied, and its put must
     // not write the user's clipboard into a file.
-    if headless && std::env::var_os("OVIM_SYSTEM_CLIPBOARD").is_none() {
+    if headless && std::env::var("OVIM_SYSTEM_CLIPBOARD").as_deref() != Ok("1") {
         editor.registers_mut().use_memory_clipboard();
     }
     if let Err(e) = editor.enable_lua() {

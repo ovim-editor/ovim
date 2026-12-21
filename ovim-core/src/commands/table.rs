@@ -166,6 +166,19 @@ pub(crate) static COMMANDS: &[ExCommand] = &[
     ex(&["<"], |e, x| edit::shift(e, x, false))
         .range(R::Line)
         .args(A::Text),
+    ex(&["le[ft]"], |e, x| edit::align(e, x, edit::Align::Left))
+        .range(R::Line)
+        .args(A::Text),
+    ex(&["ce[nter]"], |e, x| edit::align(e, x, edit::Align::Center))
+        .range(R::Line)
+        .args(A::Text),
+    ex(&["ri[ght]"], |e, x| edit::align(e, x, edit::Align::Right))
+        .range(R::Line)
+        .args(A::Text),
+    ex(&["k", "ma[rk]"], edit::mark)
+        .range(R::Line)
+        .args(A::Text)
+        .anywhere(),
     ex(&["p[rint]"], edit::print).range(R::Line),
     ex(&["u[ndo]"], edit::undo),
     ex(&["red[o]"], edit::redo),
@@ -177,6 +190,8 @@ pub(crate) static COMMANDS: &[ExCommand] = &[
     ex(&["s[ubstitute]"], pattern::substitute)
         .range(R::Line)
         .args(A::Substitute),
+    ex(&["&"], pattern::substitute).range(R::Line).args(A::Text),
+    ex(&["~"], pattern::substitute).range(R::Line).args(A::Text),
     ex(&["g[lobal]"], pattern::global)
         .bang()
         .range(R::Whole)
@@ -937,7 +952,7 @@ mod tests {
             for spec in command
                 .names
                 .iter()
-                .filter(|spec| !matches!(**spec, "" | "!" | ">" | "<"))
+                .filter(|spec| !matches!(**spec, "" | "!" | ">" | "<" | "&" | "~"))
             {
                 assert!(names.contains(&full_name(spec)), "{spec} missing");
             }

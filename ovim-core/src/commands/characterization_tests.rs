@@ -465,17 +465,18 @@ fn cases() -> Vec<Case> {
         case("mapclear"),
         case("nmapclear"),
         // ---- line addresses ----
-        // vim prints nothing (the old dispatcher said "Line N").
-        case("3").cursor(2, 0),
-        case("100").cursor(3, 0),
+        // vim prints nothing (the old dispatcher said "Line N"), and puts the
+        // cursor on the first non-blank of the line, as `NG` does.
+        case("3").cursor(2, 2),
+        case("100").cursor(3, 2),
         case("0").cursor(0, 0),
-        case("$").cursor(3, 0),
+        case("$").cursor(3, 2),
         // Was parsed as the line number 1.
-        case("+1").cursor(2, 0),
+        case("+1").cursor(2, 2),
         case("'a").keys("ggma").cursor(0, 0),
         case("'a").fails("E20: Mark not set"),
-        case(".+1").cursor(2, 0),
-        case("/a3/").cursor(2, 0),
+        case(".+1").cursor(2, 2),
+        case("/a3/").cursor(2, 2),
         case("?c1?").cursor(0, 0),
         case("/zz/").fails("E486: Pattern not found: zz"),
         case("2;+1d").after("c1\n  d4a\n"),
@@ -584,7 +585,7 @@ fn cases() -> Vec<Case> {
         case("2,3t.")
             .is("2 lines copied")
             .after("c1\nb2\nb2\n  a3\n  a3\n  d4a\n")
-            .cursor(3, 0),
+            .cursor(3, 2),
         case("t").fails("E16: Invalid range"),
         case("1t9").fails("E16: Invalid range"),
         case("1t'z").fails("E20: Mark not set"),

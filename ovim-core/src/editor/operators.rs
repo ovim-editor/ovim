@@ -12,6 +12,8 @@ pub enum Operator {
     Indent,
     Dedent,
     AutoIndent,
+    /// `gq`: reflow lines to the text width.
+    Format,
     Lowercase,
     Uppercase,
     ToggleCase,

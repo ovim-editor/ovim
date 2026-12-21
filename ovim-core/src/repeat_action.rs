@@ -103,6 +103,19 @@ pub enum RepeatAction {
         line_count: usize,
         options: IndentOptions,
     },
+    /// gqq, Visual gq — reflow lines to the text width
+    ReflowLines {
+        line_count: usize,
+        width: usize,
+        tab_width: usize,
+    },
+    /// gqip, gqap — reflow the lines of a text object
+    ReflowTextObject {
+        object_type: TextObjectType,
+        count: usize,
+        width: usize,
+        tab_width: usize,
+    },
     /// ~ — toggle case at cursor
     ToggleCase { count: usize },
     /// guiw / gUiw / g~iw — case transform for text object
@@ -255,7 +268,9 @@ impl RepeatAction {
             | Self::SurroundAddTextObject { count: n, .. }
             | Self::SurroundAddMotion { count: n, .. }
             | Self::IndentLines { line_count: n, .. }
-            | Self::DedentLines { line_count: n, .. } => *n = count,
+            | Self::DedentLines { line_count: n, .. }
+            | Self::ReflowLines { line_count: n, .. }
+            | Self::ReflowTextObject { count: n, .. } => *n = count,
             Self::OperatorMotion {
                 motion, count: n, ..
             } => {
@@ -384,6 +399,26 @@ impl RepeatAction {
                 let end = start + line_count;
                 buffer.dedent_lines_at(start, end, *options);
                 buffer.set_cursor_char_col(start, buffer.first_non_blank_col(start));
+            }
+            Self::ReflowLines {
+                line_count,
+                width,
+                tab_width,
+            } => {
+                let first = buffer.cursor().line();
+                let last = first + line_count.saturating_sub(1);
+                crate::reflow::reflow_lines(buffer, first, last, *width, *tab_width);
+            }
+            Self::ReflowTextObject {
+                object_type,
+                count,
+                width,
+                tab_width,
+            } => {
+                if let Some(range) = object_type.resolve_counted(buffer, *count) {
+                    let (first, last) = range.covered_lines(buffer);
+                    crate::reflow::reflow_lines(buffer, first, last, *width, *tab_width);
+                }
             }
             Self::ToggleCase { count } => {
                 for _ in 0..*count {

@@ -3,6 +3,19 @@
 Ovim keeps Vim's keys. This page lists what ovim adds on top. `<Space>` is the
 leader (`:set mapleader=,` changes it).
 
+## Editing
+
+| Key | Action |
+|---|---|
+| `gqip` / `gqq` | Reflow the paragraph or current line. In Visual mode, `gq` reflows the selection. |
+| `J` / `gJ` | Join lines with normal spacing or remove just the line breaks |
+| `]p` / `[p` | Put yanked lines below or above, matching the current indentation |
+| `&` | Repeat the last substitution on this line without its flags |
+| `g&` | Apply the last replacement across the file using the last search and substitution flags |
+
+Use `:[range]left [indent]`, `:[range]center [width]`, or `:[range]right [width]`
+to align lines. Set a mark on a line with `:42ka` and return to it with `'a`.
+
 ## Language server
 
 | Key | Action |
@@ -17,6 +30,7 @@ leader (`:set mapleader=,` changes it).
 | `gra` / `<Space>ca` | Code actions |
 | `<Space>e` | Show the diagnostic at the cursor |
 | `<Space>i` | Organize imports |
+| `<Space>cf` | Format the document (`:format`) |
 | `<Space>o` | Document outline |
 | `<Space>S` | Workspace symbols |
 | `<Space>ci` / `<Space>co` | Incoming / outgoing calls |

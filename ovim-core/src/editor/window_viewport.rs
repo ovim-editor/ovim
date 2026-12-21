@@ -122,8 +122,13 @@ impl Editor {
             self.window_manager.as_ref().and_then(|manager| {
                 let window = manager.get_window(window_idx)?;
                 let map = window.wrap_map()?;
-                let position = map.line_layout(cursor.line())?.position_for_char(char_col);
-                let cursor_row = map.logical_to_visual(cursor.line()) + position.row;
+                let subrow = match map.line_layout(cursor.line()) {
+                    Some(layout) => layout.position_for_char(char_col).row,
+                    // A short plain line in a large file has no cached layout.
+                    None if map.visual_lines_for(cursor.line()) == 1 => 0,
+                    None => return None,
+                };
+                let cursor_row = map.logical_to_visual(cursor.line()) + subrow;
                 let requested_top = cursor_row.saturating_sub(anchor.min(visible_rows - 1));
                 let max_top = map.total_visual_lines().saturating_sub(visible_rows);
                 Some(map.visual_to_logical(requested_top.min(max_top)))
@@ -334,6 +339,11 @@ impl Editor {
             } else {
                 cur_top.saturating_sub(delta_down.unsigned_abs())
             };
+            if new_top == cur_top {
+                // Nothing scrolled (the text fits, or the viewport is at its
+                // limit), so the cursor stays where it is.
+                return true;
+            }
             let (no, ns) = map.visual_to_logical(new_top);
 
             // Keep the cursor inside the viewport (± scrolloff) in visual rows.

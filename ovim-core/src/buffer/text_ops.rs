@@ -383,69 +383,45 @@ impl Buffer {
         // Vim's [count]J joins `count` LINES, which is `count - 1` joins —
         // with a minimum of one join so plain J still works (3J on
         // `a\nb\nc\nd` gives `a b c`, leaving `d` untouched) — OV-00290.
-        let lines_to_join = count.saturating_sub(1).max(1);
-
-        for _ in 0..lines_to_join {
-            if start_line >= self.line_count().saturating_sub(1) {
-                // Already at the last line, nothing to join
-                break;
-            }
-
-            // Get the current line and next line
-            let current_line_text = match self.line_text(start_line) {
-                Some(text) => text.to_string(),
-                None => break,
-            };
-
-            let next_line_text = match self.line_text(start_line + 1) {
-                Some(text) => text.to_string(),
-                None => break,
-            };
-
-            // Determine if we need to add a space
-            let separator = if add_space {
-                // Add space unless current line ends with whitespace
-                if current_line_text.ends_with(|c: char| c.is_whitespace()) {
-                    ""
-                } else {
-                    " "
-                }
-            } else {
-                ""
-            };
-
-            // Trim leading whitespace from next line
-            let next_trimmed = next_line_text.trim_start();
-            let current_len = current_line_text.chars().count();
-
-            // Join with edits at the seam only, so the marks on the next line
-            // follow its text up to this one.
-            if next_trimmed.is_empty() {
-                // Next line is all whitespace, just keep the current line
-                let next_len = next_line_text.chars().count();
-                self.delete_range(
-                    start_line,
-                    CharCol(current_len),
-                    start_line + 1,
-                    CharCol(next_len),
-                );
-            } else {
-                self.insert_text_at(start_line, CharCol(current_len), separator);
-                let next_indent = next_line_text.chars().count() - next_trimmed.chars().count();
-                self.delete_range(
-                    start_line,
-                    CharCol(current_len + separator.chars().count()),
-                    start_line + 1,
-                    CharCol(next_indent),
-                );
-            }
-
-            // Position cursor at the junction point (end of original first line).
-            // cursor.col() is a grapheme index, so use grapheme_count (not chars().count()).
-            let junction_col = GraphemeCol(grapheme_count(&current_line_text));
-            self.cursor.set_position(start_line, junction_col);
+        let available = self.line_count().saturating_sub(start_line + 1);
+        let joins = count.saturating_sub(1).max(1).min(available);
+        if joins == 0 || !self.accepts_edits() {
+            return Ok(());
         }
 
+        // Only look at the seam. Copying and counting the growing first line
+        // after every join makes a large Visual selection quadratic.
+        let mut seam = 0;
+        for _ in 0..joins {
+            seam = self.line_len(start_line);
+            let mut indent = 0;
+            let mut separator = false;
+            if add_space {
+                let next = self.line_text(start_line + 1).expect("line to join");
+                let body = next.trim_start_matches([' ', '\t']);
+                indent = next.len() - body.len(); // ASCII spaces and tabs only.
+                separator = seam > 0
+                    && !body.is_empty()
+                    && !body.starts_with(')')
+                    && !matches!(self.rope.line(start_line).char(seam - 1), ' ' | '\t');
+            }
+            // Keep the edits local so marks on the next line follow its text.
+            // For `gJ` only the line break is removed.
+            if separator {
+                self.insert_text_at(start_line, CharCol(seam), " ");
+            }
+            self.delete_range(
+                start_line,
+                CharCol(seam + usize::from(separator)),
+                start_line + 1,
+                CharCol(indent),
+            );
+        }
+
+        // The seam can be inside a newly formed grapheme, or at the end of
+        // the line when the final joined line was empty.
+        let last = self.line_len(start_line).saturating_sub(1);
+        self.set_cursor_char_col(start_line, CharCol(seam.min(last)));
         Ok(())
     }
 

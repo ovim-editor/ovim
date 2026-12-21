@@ -15,6 +15,8 @@ Control the maximum width of text content. Useful for prose editing where you do
 
 When set, the buffer content is horizontally centered with margins on both sides. The gutter (line numbers, git signs) stays attached to the text.
 
+`gq`, `:center` and `:right` work with the same width, up to 80 columns. With `:set textwidth=72`, `gqip` breaks the paragraph at 72 columns. With the default, at 80.
+
 **Minimum value:** 20 columns (or 0 to disable)
 
 ## Margin Color

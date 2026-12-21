@@ -84,6 +84,10 @@ pub fn try_handle(editor: &mut Editor, key_event: KeyEvent) -> Result<bool> {
                     cursor_before,
                 )?;
             }
+            Operator::Format => {
+                let lines = range.covered_lines(editor.buffer());
+                super::super::format::reflow_text_object(editor, object_type, count, lines);
+            }
             Operator::Surround => {
                 super::super::surround::begin_text_object_surround(
                     editor,

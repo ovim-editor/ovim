@@ -498,3 +498,126 @@ fn unified_operator_motion_and_repeat_parity() {
         (A, "3lma$d`a", "onee\nsecond (a, b) line\nthird\n", (0, 3)),
     ]);
 }
+
+#[test]
+fn joins_visual_g_commands_and_line_range_ex_commands() {
+    assert_matches_nvim(&[
+        // `J` puts no space after an empty line or before `)`; `gJ` keeps the indent.
+        (C, "j3J", "alpha\nbeta gamma\n\tdelta  epsilon\nzeta-eta_theta 12 0x1f -7\n", (1, 0)),
+        (C, "jJJ", "alpha\nbeta gamma\n\tdelta  epsilon\nzeta-eta_theta 12 0x1f -7\n", (1, 0)),
+        (A, "jf)i<CR><Esc>kJ", "one two three four five\nsecond (a, b) line\nthird\n", (1, 12)),
+        (B, "gJ", "fn main() {    let x = foo(bar, \"baz qux\");\n    if x { y(); }\n}\n\nlast paragraph here.\nSecond sentence.  Third one? Yes.\n", (0, 11)),
+        (B, "j3gJ", "fn main() {\n    let x = foo(bar, \"baz qux\");    if x { y(); }}\n\nlast paragraph here.\nSecond sentence.  Third one? Yes.\n", (1, 49)),
+        // Visual `J` and `gJ` join the selected lines and leave the cursor at the last seam.
+        (A, "VJ", "one two three four five second (a, b) line\nthird\n", (0, 23)),
+        (C, "VGJ", "alpha beta gamma delta  epsilon zeta-eta_theta 12 0x1f -7\n", (0, 31)),
+        (A, "vjgJ", "one two three four fivesecond (a, b) line\nthird\n", (0, 23)),
+        (B, "jVjgJ", "fn main() {\n    let x = foo(bar, \"baz qux\");    if x { y(); }\n}\n\nlast paragraph here.\nSecond sentence.  Third one? Yes.\n", (1, 32)),
+        (C, "jVjjJ", "alpha\nbeta gamma\n\tdelta  epsilon\nzeta-eta_theta 12 0x1f -7\n", (1, 0)),
+        // In Visual mode `ge`, `gE` and `g_` are motions; an unknown key after `g` does nothing.
+        (A, "wwvged", "one twhree four five\nsecond (a, b) line\nthird\n", (0, 6)),
+        (A, "wwvgEd", "one twhree four five\nsecond (a, b) line\nthird\n", (0, 6)),
+        (A, "$vg_d", "one two three four fiv\nsecond (a, b) line\nthird\n", (0, 21)),
+        (A, "v$g_d", "\nsecond (a, b) line\nthird\n", (0, 0)),
+        (A, "vlgcx", "e two three four five\nsecond (a, b) line\nthird\n", (0, 0)),
+        // `:t`, `:m` and a bare line number go to the first non-blank.
+        (B, ":2t.<CR>", "fn main() {\n    let x = foo(bar, \"baz qux\");\n    let x = foo(bar, \"baz qux\");\n    if x { y(); }\n}\n\nlast paragraph here.\nSecond sentence.  Third one? Yes.\n", (1, 4)),
+        (B, ":2m0<CR>", "    let x = foo(bar, \"baz qux\");\nfn main() {\n    if x { y(); }\n}\n\nlast paragraph here.\nSecond sentence.  Third one? Yes.\n", (0, 4)),
+        (B, ":3m$<CR>", "fn main() {\n    let x = foo(bar, \"baz qux\");\n}\n\nlast paragraph here.\nSecond sentence.  Third one? Yes.\n    if x { y(); }\n", (6, 4)),
+        (B, ":2<CR>", "fn main() {\n    let x = foo(bar, \"baz qux\");\n    if x { y(); }\n}\n\nlast paragraph here.\nSecond sentence.  Third one? Yes.\n", (1, 4)),
+        (B, "$:3<CR>", "fn main() {\n    let x = foo(bar, \"baz qux\");\n    if x { y(); }\n}\n\nlast paragraph here.\nSecond sentence.  Third one? Yes.\n", (2, 4)),
+        // `:left`, `:center` and `:right` set the indent; the cursor stays on its line.
+        (B, ":2le 2<CR>", "fn main() {\n  let x = foo(bar, \"baz qux\");\n    if x { y(); }\n}\n\nlast paragraph here.\nSecond sentence.  Third one? Yes.\n", (0, 0)),
+        (B, "G:1,2le<CR>", "fn main() {\nlet x = foo(bar, \"baz qux\");\n    if x { y(); }\n}\n\nlast paragraph here.\nSecond sentence.  Third one? Yes.\n", (6, 0)),
+        (B, "jw:le<CR>", "fn main() {\nlet x = foo(bar, \"baz qux\");\n    if x { y(); }\n}\n\nlast paragraph here.\nSecond sentence.  Third one? Yes.\n", (1, 0)),
+        (B, ":3ce 20<CR>", "fn main() {\n    let x = foo(bar, \"baz qux\");\n   if x { y(); }\n}\n\nlast paragraph here.\nSecond sentence.  Third one? Yes.\n", (0, 0)),
+        (B, "jj:2,3ce 60<CR>", "fn main() {\n                let x = foo(bar, \"baz qux\");\n                       if x { y(); }\n}\n\nlast paragraph here.\nSecond sentence.  Third one? Yes.\n", (2, 23)),
+        (B, ":2,3ri 40<CR>", "fn main() {\n            let x = foo(bar, \"baz qux\");\n                           if x { y(); }\n}\n\nlast paragraph here.\nSecond sentence.  Third one? Yes.\n", (0, 0)),
+        (A, ":%ri 30<CR>", "       one two three four five\n            second (a, b) line\n                         third\n", (0, 7)),
+        // `:k` and `:mark` set a mark on the first non-blank of the line.
+        (D, ":2ka<CR>G:'ad<CR>", "a\nc\nd\ne\nf\ng\nh\ni\nj\n", (1, 0)),
+        (D, ":3k b<CR>Gd'b", "a\nb\n", (1, 0)),
+        (B, ":2mark c<CR>G`cx", "fn main() {\n    et x = foo(bar, \"baz qux\");\n    if x { y(); }\n}\n\nlast paragraph here.\nSecond sentence.  Third one? Yes.\n", (1, 4)),
+        // `:s`, `:&`, `:~`, `&` and `g&` repeat the last substitution.
+        (A, ":s/o/0/g<CR>j:s<CR>", "0ne tw0 three f0ur five\nsec0nd (a, b) line\nthird\n", (1, 0)),
+        (A, ":s/o/0/g<CR>j:&&<CR>", "0ne tw0 three f0ur five\nsec0nd (a, b) line\nthird\n", (1, 0)),
+        (A, ":s/o/0/<CR>j:&<CR>", "0ne two three four five\nsec0nd (a, b) line\nthird\n", (1, 0)),
+        (A, ":s/o/0/g<CR>:%&&<CR>", "0ne tw0 three f0ur five\nsec0nd (a, b) line\nthird\n", (1, 0)),
+        (A, ":s/o/0/g<CR>j&", "0ne tw0 three f0ur five\nsec0nd (a, b) line\nthird\n", (1, 0)),
+        (A, ":s/o/0/g<CR>jg&", "0ne tw0 three f0ur five\nsec0nd (a, b) line\nthird\n", (1, 0)),
+        (A, ":s/o/0/<CR>/e<CR>:%~<CR>", "0n0 two three four five\ns0cond (a, b) line\nthird\n", (1, 0)),
+        (A, ":s/o/0/<CR>u:%s g<CR>", "0ne tw0 three f0ur five\nsec0nd (a, b) line\nthird\n", (1, 0)),
+        // `]p` and `[p` put lines with the indent of the cursor line.
+        (B, "jyyjj]p", "fn main() {\n    let x = foo(bar, \"baz qux\");\n    if x { y(); }\n}\nlet x = foo(bar, \"baz qux\");\n\nlast paragraph here.\nSecond sentence.  Third one? Yes.\n", (4, 0)),
+        (B, "jyyjj[p", "fn main() {\n    let x = foo(bar, \"baz qux\");\n    if x { y(); }\nlet x = foo(bar, \"baz qux\");\n}\n\nlast paragraph here.\nSecond sentence.  Third one? Yes.\n", (3, 0)),
+        (B, "yyj]p", "fn main() {\n    let x = foo(bar, \"baz qux\");\n    fn main() {\n    if x { y(); }\n}\n\nlast paragraph here.\nSecond sentence.  Third one? Yes.\n", (2, 4)),
+        (B, "jyjG]p", "fn main() {\n    let x = foo(bar, \"baz qux\");\n    if x { y(); }\n}\n\nlast paragraph here.\nSecond sentence.  Third one? Yes.\nlet x = foo(bar, \"baz qux\");\nif x { y(); }\n", (7, 0)),
+        (B, "jyjgg[p", "let x = foo(bar, \"baz qux\");\nif x { y(); }\nfn main() {\n    let x = foo(bar, \"baz qux\");\n    if x { y(); }\n}\n\nlast paragraph here.\nSecond sentence.  Third one? Yes.\n", (0, 0)),
+        (A, "yiwj]p", "one two three four five\nsoneecond (a, b) line\nthird\n", (1, 3)),
+        (B, "jyyG]P", "fn main() {\n    let x = foo(bar, \"baz qux\");\n    if x { y(); }\n}\n\nlast paragraph here.\nlet x = foo(bar, \"baz qux\");\nSecond sentence.  Third one? Yes.\n", (6, 0)),
+        // `<CR>` before a closing bracket that has text before it moves only the bracket down.
+        (B, "jf)i<CR><Esc>", "fn main() {\n    let x = foo(bar, \"baz qux\"\n    );\n    if x { y(); }\n}\n\nlast paragraph here.\nSecond sentence.  Third one? Yes.\n", (2, 3)),
+        (A, "jf)i<CR><Esc>", "one two three four five\nsecond (a, b\n) line\nthird\n", (2, 0)),
+        (E, "f]i<CR>x<Esc>", "foo.bar(baz[1\nx], {k: v});\n<div class=\"x\">text</div>\n'single' `tick` \"dq\"\n", (1, 0)),
+        // `<C-e>` and `<C-y>` leave the cursor alone when nothing scrolls; `<C-f>` reaches the last line.
+        // (`<C-f>` from line 1 needs nvim's 24 rows: see ctrl_e_y_scroll_test.rs.)
+        (D, "5G<C-e>", "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n", (4, 0)),
+        (D, "G<C-y>", "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n", (9, 0)),
+        (D, "5G<C-f>", "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n", (9, 0)),
+    ]);
+}
+
+// nvim wraps at 'textwidth'. ovim wraps at 'textwidth' too, up to 80 columns.
+#[test]
+fn gq_reflows_lines_to_the_text_width() {
+    assert_matches_nvim(&[
+        (F, ":set tw=30<CR>gqip", "First one. Second one!  Third\n(really?) yes. Wraps onto the\nnext line. End of para.\n\n\nNew para here.  Last \"quoted.\" Done\n  indented. x.y is not\n", (2, 0)),
+        (F, ":set tw=30<CR>gqq", "First one. Second one!  Third\n(really?) yes.\nWraps onto\nthe next line. End of para.\n\n\nNew para here.  Last \"quoted.\" Done\n  indented. x.y is not\n", (1, 0)),
+        (F, ":set tw=30<CR>gqj", "First one. Second one!  Third\n(really?) yes. Wraps onto\nthe next line. End of para.\n\n\nNew para here.  Last \"quoted.\" Done\n  indented. x.y is not\n", (1, 0)),
+        (F, ":set tw=30<CR>gqG", "First one. Second one!  Third\n(really?) yes. Wraps onto the\nnext line. End of para.\n\n\nNew para here.  Last \"quoted.\"\nDone indented. x.y is not\n", (6, 0)),
+        (F, ":set tw=30<CR>Vjgq", "First one. Second one!  Third\n(really?) yes. Wraps onto\nthe next line. End of para.\n\n\nNew para here.  Last \"quoted.\" Done\n  indented. x.y is not\n", (1, 0)),
+        (F, ":set tw=30<CR>gqgq", "First one. Second one!  Third\n(really?) yes.\nWraps onto\nthe next line. End of para.\n\n\nNew para here.  Last \"quoted.\" Done\n  indented. x.y is not\n", (1, 0)),
+        (F, ":set tw=30<CR>2gqq", "First one. Second one!  Third\n(really?) yes. Wraps onto\nthe next line. End of para.\n\n\nNew para here.  Last \"quoted.\" Done\n  indented. x.y is not\n", (1, 0)),
+        (F, ":set tw=30<CR>gqap", "First one. Second one!  Third\n(really?) yes. Wraps onto the\nnext line. End of para.\n\n\nNew para here.  Last \"quoted.\" Done\n  indented. x.y is not\n", (4, 0)),
+        (F, ":set tw=30<CR>Ggqgg", "First one. Second one!  Third\n(really?) yes. Wraps onto the\nnext line. End of para.\n\n\nNew para here.  Last \"quoted.\"\nDone indented. x.y is not\n", (6, 0)),
+        (F, ":set tw=30<CR>gqipu", "First one. Second one!  Third (really?) yes.\nWraps onto\nthe next line. End of para.\n\n\nNew para here.  Last \"quoted.\" Done\n  indented. x.y is not\n", (0, 0)),
+        (F, ":set tw=30<CR>gqqj.", "First one. Second one!  Third\n(really?) yes.\nWraps onto\nthe next line. End of para.\n\n\nNew para here.  Last \"quoted.\" Done\n  indented. x.y is not\n", (2, 0)),
+        (F, ":set tw=30<CR>gqip}j.", "First one. Second one!  Third\n(really?) yes. Wraps onto the\nnext line. End of para.\n\n\nNew para here.  Last \"quoted.\" Done\n  indented. x.y is not\n", (4, 0)),
+        (F, ":set tw=20<CR>gggqG", "First one. Second\none!  Third\n(really?) yes. Wraps\nonto the next line.\nEnd of para.\n\n\nNew para here.  Last\n\"quoted.\" Done\nindented. x.y is not\n", (9, 0)),
+        (F, ":set tw=30<CR>gq}", "First one. Second one!  Third\n(really?) yes. Wraps onto the\nnext line. End of para.\n\n\nNew para here.  Last \"quoted.\" Done\n  indented. x.y is not\n", (3, 0)),
+        (F, ":set tw=30<CR>jgqk", "First one. Second one!  Third\n(really?) yes. Wraps onto\nthe next line. End of para.\n\n\nNew para here.  Last \"quoted.\" Done\n  indented. x.y is not\n", (1, 0)),
+        (F, ":set tw=30<CR>gqx", "First one. Second one!  Third (really?) yes.\nWraps onto\nthe next line. End of para.\n\n\nNew para here.  Last \"quoted.\" Done\n  indented. x.y is not\n", (0, 0)),
+        (F, ":set tw=30<CR>gqiw", "First one. Second one!  Third\n(really?) yes.\nWraps onto\nthe next line. End of para.\n\n\nNew para here.  Last \"quoted.\" Done\n  indented. x.y is not\n", (1, 0)),
+        (F, ":set tw=30<CR>Gkgqq", "First one. Second one!  Third (really?) yes.\nWraps onto\nthe next line. End of para.\n\n\nNew para here.  Last \"quoted.\"\nDone\n  indented. x.y is not\n", (6, 0)),
+        (F, ":set tw=30<CR>vipgq", "First one. Second one!  Third\n(really?) yes. Wraps onto the\nnext line. End of para.\n\n\nNew para here.  Last \"quoted.\" Done\n  indented. x.y is not\n", (2, 0)),
+        (B, ":set tw=30<CR>jgqq", "fn main() {\n    let x = foo(bar, \"baz\n    qux\");\n    if x { y(); }\n}\n\nlast paragraph here.\nSecond sentence.  Third one? Yes.\n", (2, 4)),
+        (B, ":set tw=30<CR>gqG", "fn main() { let x = foo(bar,\n\"baz qux\"); if x { y(); } }\n\nlast paragraph here. Second\nsentence.  Third one? Yes.\n", (4, 0)),
+        (B, ":set tw=30<CR>5jgqip", "fn main() {\n    let x = foo(bar, \"baz qux\");\n    if x { y(); }\n}\n\nlast paragraph here. Second\nsentence.  Third one? Yes.\n", (6, 0)),
+        (A, ":set tw=20<CR>gqq", "one two three four\nfive\nsecond (a, b) line\nthird\n", (1, 0)),
+        (A, ":set tw=20<CR>gqGgg.", "one two three four\nfive second (a, b)\nline third\n", (2, 0)),
+        (C, ":set tw=20<CR>gqG", "alpha\n\n\nbeta gamma delta\nepsilon\nzeta-eta_theta 12\n0x1f -7\n", (6, 0)),
+        (E, ":set tw=20<CR>gqG", "foo.bar(baz[1], {k:\nv}); <div\nclass=\"x\">text</div>\n'single' `tick` \"dq\"\n", (3, 0)),
+        (F, ":set tw=30<CR>gqw", "First one. Second one!  Third\n(really?) yes.\nWraps onto\nthe next line. End of para.\n\n\nNew para here.  Last \"quoted.\" Done\n  indented. x.y is not\n", (1, 0)),
+        (F, ":set tw=30<CR>gq$", "First one. Second one!  Third\n(really?) yes.\nWraps onto\nthe next line. End of para.\n\n\nNew para here.  Last \"quoted.\" Done\n  indented. x.y is not\n", (1, 0)),
+        (F, ":set tw=30<CR>gq/Wraps<CR>", "First one. Second one!  Third\n(really?) yes.\nWraps onto\nthe next line. End of para.\n\n\nNew para here.  Last \"quoted.\" Done\n  indented. x.y is not\n", (2, 0)),
+        (F, ":set tw=30<CR>gq2}", "First one. Second one!  Third\n(really?) yes. Wraps onto the\nnext line. End of para.\n\n\nNew para here.  Last \"quoted.\"\nDone indented. x.y is not\n", (6, 0)),
+        (F, ":set tw=30<CR>jgq{", "First one. Second one!  Third\n(really?) yes.\nWraps onto\nthe next line. End of para.\n\n\nNew para here.  Last \"quoted.\" Done\n  indented. x.y is not\n", (2, 0)),
+        (F, ":set tw=30<CR>gqgg", "First one. Second one!  Third\n(really?) yes.\nWraps onto\nthe next line. End of para.\n\n\nNew para here.  Last \"quoted.\" Done\n  indented. x.y is not\n", (1, 0)),
+        (F, ":set tw=30<CR>Vgq", "First one. Second one!  Third\n(really?) yes.\nWraps onto\nthe next line. End of para.\n\n\nNew para here.  Last \"quoted.\" Done\n  indented. x.y is not\n", (1, 0)),
+        (F, ":set tw=30<CR>gqqu", "First one. Second one!  Third (really?) yes.\nWraps onto\nthe next line. End of para.\n\n\nNew para here.  Last \"quoted.\" Done\n  indented. x.y is not\n", (0, 0)),
+        (F, ":set tw=30<CR>gqipgg.", "First one. Second one!  Third\n(really?) yes. Wraps onto the\nnext line. End of para.\n\n\nNew para here.  Last \"quoted.\" Done\n  indented. x.y is not\n", (2, 0)),
+        (F, ":set tw=30<CR>3gqq", "First one. Second one!  Third\n(really?) yes. Wraps onto the\nnext line. End of para.\n\n\nNew para here.  Last \"quoted.\" Done\n  indented. x.y is not\n", (2, 0)),
+        (F, ":set tw=30<CR>gq3j", "First one. Second one!  Third\n(really?) yes. Wraps onto the\nnext line. End of para.\n\n\nNew para here.  Last \"quoted.\" Done\n  indented. x.y is not\n", (3, 0)),
+        (F, ":set tw=30<CR>Gvggogq", "First one. Second one!  Third\n(really?) yes. Wraps onto the\nnext line. End of para.\n\n\nNew para here.  Last \"quoted.\"\nDone indented. x.y is not\n", (6, 0)),
+    ]);
+}
+
+#[test]
+fn doubled_case_operators_have_a_long_form() {
+    assert_matches_nvim(&[
+        (F, "gugu", "first one. second one!  third (really?) yes.\nWraps onto\nthe next line. End of para.\n\n\nNew para here.  Last \"quoted.\" Done\n  indented. x.y is not\n", (0, 0)),
+        (F, "gUgU", "FIRST ONE. SECOND ONE!  THIRD (REALLY?) YES.\nWraps onto\nthe next line. End of para.\n\n\nNew para here.  Last \"quoted.\" Done\n  indented. x.y is not\n", (0, 0)),
+        (F, "g~g~", "fIRST ONE. sECOND ONE!  tHIRD (REALLY?) YES.\nWraps onto\nthe next line. End of para.\n\n\nNew para here.  Last \"quoted.\" Done\n  indented. x.y is not\n", (0, 0)),
+        (F, "2gugu", "first one. second one!  third (really?) yes.\nwraps onto\nthe next line. End of para.\n\n\nNew para here.  Last \"quoted.\" Done\n  indented. x.y is not\n", (0, 0)),
+    ]);
+}

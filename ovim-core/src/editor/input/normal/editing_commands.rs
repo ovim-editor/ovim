@@ -96,6 +96,12 @@ pub fn try_handle(editor: &mut Editor, key_event: KeyEvent) -> Result<bool> {
             editor.clear_count();
             Ok(true)
         }
+        // & - the last `:s` again on this line, without its flags
+        KeyCode::Char('&') => {
+            editor.clear_count();
+            crate::commands::execute_and_show(editor, "s");
+            Ok(true)
+        }
         // ~ - toggle case
         KeyCode::Char('~') => {
             toggle_case(editor)?;

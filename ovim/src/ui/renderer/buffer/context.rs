@@ -3,14 +3,13 @@
 
 use super::decorations::{line_decoration_cache_hash, pad_line_to, pad_line_to_styled};
 use super::gutter::{build_gutter_line, visible_blame_brackets, BlameRow, GutterContext};
-use super::overlays::find_matching_bracket_position;
+use super::overlays::matching_bracket_pair;
 use super::rows::RowOutput;
 use super::WindowRenderContext;
 use crate::editor::Editor;
 use crate::syntax::{Theme, UiGroup};
 use crate::ui::renderer::layout::BufferLayout;
 use crate::ui::renderer::line_cache::{LineCacheFrame, LineCacheKey, LineRenderCache};
-use ovim_core::buffer::Cursor;
 use ovim_core::editor::decoration::{Decoration, DecorationPlacement, ProjectedDecorations};
 use ovim_core::editor::{DiffReviewState, ProjectedDiagnostics, WrapMap};
 use ovim_core::search::Search;
@@ -434,24 +433,4 @@ impl<'a> LineDecorations<'a> {
                 .collect(),
         }
     }
-}
-
-/// Finds the bracket pair to highlight as (cursor position, matching
-/// position), both as (line, char column).
-fn matching_bracket_pair(
-    buffer: &crate::buffer::Buffer,
-    cursor: &Cursor,
-) -> Option<((usize, usize), (usize, usize))> {
-    find_matching_bracket_position(buffer).map(|matching_pos| {
-        (
-            (
-                cursor.line(),
-                buffer
-                    .line_index(cursor.line())
-                    .grapheme_to_char(cursor.col())
-                    .0,
-            ),
-            matching_pos,
-        )
-    })
 }

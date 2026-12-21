@@ -99,8 +99,8 @@ pub fn grapheme_col_to_display_col(text: &str, grapheme_col: usize, tab_width: u
 /// hover, and completion placement proportional to the indexed lookup rather
 /// than materializing and scanning a long source line on every render.
 ///
-/// A map made by a legacy constructor can lack a line layout. Only then do we
-/// retain the older text-based calculation as a compatibility fallback.
+/// Short plain lines in large files and maps made by legacy constructors
+/// can lack a line layout. Use the text-based calculation for these lines.
 pub fn cursor_screen_position(
     editor: &Editor,
     line: usize,

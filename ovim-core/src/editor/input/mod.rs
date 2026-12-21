@@ -15,6 +15,9 @@ mod numbers;
 /// Case operations (toggle, upper, lower)
 mod case;
 
+// `gq` text reflow
+mod format;
+
 /// Helper functions for cursor movement and editing
 pub(crate) mod helpers;
 

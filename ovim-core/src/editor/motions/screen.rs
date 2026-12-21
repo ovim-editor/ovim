@@ -84,13 +84,13 @@ impl Motions {
         viewport_height: usize,
     ) -> usize {
         let max_scroll = buffer.line_count().saturating_sub(viewport_height);
-        let new_viewport = (viewport_start + viewport_height.saturating_sub(2)).min(max_scroll);
+        let page = viewport_height.saturating_sub(2);
+        let new_viewport = (viewport_start + page).min(max_scroll);
 
-        // Move cursor down by the same amount (keep relative position in viewport)
+        // The cursor moves a full page even when the viewport cannot, so the
+        // key reaches the last line on the last page.
         let cursor_line = buffer.cursor().line();
-        let cursor_offset = cursor_line.saturating_sub(viewport_start);
-        let new_cursor_line =
-            (new_viewport + cursor_offset).min(buffer.line_count().saturating_sub(1));
+        let new_cursor_line = (cursor_line + page).min(buffer.line_count().saturating_sub(1));
 
         // Keep cursor in the same column if possible, preserving the goal
         // column across shorter lines (matching j/k and Ctrl-D/U).

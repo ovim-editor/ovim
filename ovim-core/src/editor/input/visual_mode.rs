@@ -280,6 +280,65 @@ fn handle_visual_key(editor: &mut Editor, key_event: KeyEvent) -> Result<()> {
                 editor.clear_count();
                 return Ok(());
             }
+            ('g', KeyCode::Char(key @ ('e' | 'E'))) => {
+                editor.set_visual_block_dollar(false);
+                let count = editor.effective_count();
+                if key == 'e' {
+                    Motions::word_end_backward(editor.buffer_mut(), count);
+                } else {
+                    Motions::word_end_backward_big(editor.buffer_mut(), count);
+                }
+                editor.clear_count();
+                return Ok(());
+            }
+            ('g', KeyCode::Char('_')) => {
+                editor.set_visual_block_dollar(false);
+                let down = editor.effective_count() - 1;
+                let max_line = editor.buffer().line_count().saturating_sub(1);
+                let line = (editor.buffer().cursor().line() + down).min(max_line);
+                editor.buffer_mut().cursor_mut().set_line(line);
+                Motions::last_non_blank(editor.buffer_mut());
+                editor.clear_count();
+                return Ok(());
+            }
+            ('g', KeyCode::Char('J')) => {
+                join_selected_lines(editor, false)?;
+                return Ok(());
+            }
+            ('g', KeyCode::Char('q')) => {
+                if let Some(((first, _), (last, _))) = editor.visual_selection() {
+                    super::format::reflow_counted_lines(editor, first, last);
+                }
+                helpers::exit_visual_mode_to_normal(editor);
+                editor.clear_count();
+                return Ok(());
+            }
+            // The go-to commands leave Visual mode and run for the symbol
+            // under the cursor.
+            ('g', KeyCode::Char(key @ ('d' | 'D' | 'y' | 'R'))) => {
+                helpers::exit_visual_mode_to_normal(editor);
+                editor.clear_count();
+                match key {
+                    'd' if editor.is_diff_review_buffer() => {
+                        editor.diff_review_goto_definition_at_cursor()
+                    }
+                    'd' => editor.request_goto_definition(),
+                    'D' => editor.request_goto_implementation(),
+                    'y' => editor.request_goto_type(),
+                    _ => editor.request_find_references(),
+                }
+                return Ok(());
+            }
+            // `gu`, `gU` and `g~` on a selection are `u`, `U` and `~`, and the
+            // screen-line motions are close to the plain ones. Any other key
+            // after `g` is dropped: run as the plain key it would change the
+            // text (`gc` would be `c`).
+            ('g', KeyCode::Char('u' | 'U' | '~' | 'j' | 'k' | '0' | '^' | '$')) => {}
+            ('g', KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End) => {}
+            ('g', _) => {
+                editor.clear_count();
+                return Ok(());
+            }
             ('i' | 'a', key) if key != KeyCode::Esc => {
                 if let Some(object) = super::text_objects::from_key(editor, key, pending == 'i') {
                     let count = editor.effective_count();
@@ -690,35 +749,7 @@ fn handle_visual_key(editor: &mut Editor, key_event: KeyEvent) -> Result<()> {
         }
         // Join lines
         KeyCode::Char('J') => {
-            if let Some(((start_line, _), (end_line, _))) = editor.visual_selection() {
-                // Calculate expected cursor position after join
-                // The cursor should be at the last space inserted (before the last line)
-                let mut cursor_col = 0;
-                for line_idx in start_line..end_line {
-                    // Note: end_line not included
-                    if let Some(line_text) = editor.buffer().line_text(line_idx) {
-                        cursor_col += line_text.chars().count();
-                        if line_idx < end_line - 1 {
-                            cursor_col += 1; // Space after this line
-                        }
-                    }
-                }
-
-                // Join all lines in the selection
-                let count = (end_line - start_line) + 1;
-                editor
-                    .buffer_mut()
-                    .cursor_mut()
-                    .set_position(start_line, GraphemeCol(0));
-                helpers::join_lines(editor, count)?;
-
-                // Position cursor at the last inserted space
-                editor
-                    .buffer_mut()
-                    .cursor_mut()
-                    .set_position(start_line, GraphemeCol(cursor_col));
-            }
-            helpers::exit_visual_mode_to_normal(editor);
+            join_selected_lines(editor, true)?;
         }
         // Move to other end of selection
         KeyCode::Char('o') => {
@@ -1167,4 +1198,24 @@ fn begin_block_insert(editor: &mut Editor, block: BlockInsert, col: usize) {
     editor.clear_visual_start();
     editor.start_change_building(cursor);
     editor.set_mode(Mode::Insert);
+}
+
+/// Visual `J` (`add_space`) and `gJ`: join the selected lines, or the line
+/// with the next one when the selection is on one line. The cursor ends at
+/// the last seam, as after `[count]J`.
+fn join_selected_lines(editor: &mut Editor, add_space: bool) -> Result<()> {
+    if let Some(((start_line, _), (end_line, _))) = editor.visual_selection() {
+        let count = (end_line - start_line) + 1;
+        editor
+            .buffer_mut()
+            .cursor_mut()
+            .set_position(start_line, GraphemeCol(0));
+        if add_space {
+            helpers::join_lines(editor, count)?;
+        } else {
+            helpers::join_lines_no_space(editor, count)?;
+        }
+    }
+    helpers::exit_visual_mode_to_normal(editor);
+    Ok(())
 }
