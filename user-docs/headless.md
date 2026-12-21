@@ -14,6 +14,10 @@ The logical viewport is initialized before the API starts accepting input.
 Motions, wrapping, scrolling, snapshots, and renders therefore use the same
 dimensions. Change it later with `ovim resize -s dev 120x40`.
 
+A headless session has a clipboard of its own. A yank in the session does not
+replace what you copied, and a put does not read it. Start the session with
+`OVIM_SYSTEM_CLIPBOARD=1` to share the system clipboard.
+
 At startup, Ovim creates a cryptographically random bearer capability in the
 owner-private session descriptor. Built-in `ovim` commands and the MCP stdio
 broker read and use it automatically. Treat the descriptor like a credential:

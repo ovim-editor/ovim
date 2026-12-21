@@ -153,6 +153,8 @@ By default, ovim syncs the unnamed register with the system clipboard. Yanking (
 
 When an explicit register is used (e.g., `"ayy`), the clipboard is not touched. Only operations without an explicit register are synced.
 
+A headless session (`--headless`) has a clipboard of its own, so a script or agent that yanks does not replace what you copied. `"+` and `"*` work inside that session. To share the system clipboard with a headless session, start it with `OVIM_SYSTEM_CLIPBOARD=1`.
+
 **Bracketed paste:** Terminal paste (Cmd-V / Ctrl-Shift-V) is handled natively in all modes — insert, normal, command, and search.
 
 ## Wrap

@@ -170,6 +170,11 @@ async fn main() -> Result<()> {
     if !headless || std::env::var_os("OVIM_RECENT_FILES").is_some() {
         editor.enable_recent_files();
     }
+    // A script's yank must not replace what the user copied, and its put must
+    // not write the user's clipboard into a file.
+    if headless && std::env::var_os("OVIM_SYSTEM_CLIPBOARD").is_none() {
+        editor.registers_mut().use_memory_clipboard();
+    }
     if let Err(e) = editor.enable_lua() {
         ovim_core::log_error!("main", "Failed to enable Lua support: {}", e);
     }
