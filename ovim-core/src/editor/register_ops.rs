@@ -45,7 +45,7 @@ impl Editor {
                     // Read-only registers: silently use default behavior
                     self.registers.yank_with_type(text.clone(), reg_type);
                     if !self.options.clipboard.is_empty() {
-                        self.registers.set_clipboard(text);
+                        self.registers.set_clipboard_with_type(text, reg_type);
                     }
                     return;
                 }
@@ -72,7 +72,7 @@ impl Editor {
         }
         // Sync to system clipboard when clipboard option is set and no explicit register was used
         if !self.options.clipboard.is_empty() {
-            self.registers.set_clipboard(text);
+            self.registers.set_clipboard_with_type(text, reg_type);
         }
     }
 
@@ -98,7 +98,7 @@ impl Editor {
                     // Read-only registers: silently use default behavior
                     self.registers.delete_with_type(text.clone(), reg_type);
                     if !self.options.clipboard.is_empty() {
-                        self.registers.set_clipboard(text);
+                        self.registers.set_clipboard_with_type(text, reg_type);
                     }
                     return;
                 }
@@ -119,7 +119,7 @@ impl Editor {
         }
         // Sync to system clipboard when clipboard option is set and no explicit register was used
         if !self.options.clipboard.is_empty() {
-            self.registers.set_clipboard(text);
+            self.registers.set_clipboard_with_type(text, reg_type);
         }
     }
 
@@ -143,33 +143,11 @@ impl Editor {
 
     /// Gets text and type from the appropriate register (pending_register or default)
     pub fn get_from_register_with_type(&mut self) -> (String, RegisterType) {
-        let (text, reg_type) = if let Some(reg) = self.input.pending_register {
-            match reg {
-                '_' => (String::new(), RegisterType::Character), // black hole: always empty
-                '+' | '*' => {
-                    let clipboard_text = self.registers.get_clipboard();
-                    (clipboard_text, RegisterType::Character)
-                }
-                _ => self.registers.get_with_type(Some(reg)),
-            }
-        } else if !self.options.clipboard.is_empty() {
-            // When clipboard option is set, read from system clipboard
-            // Use Character type since system clipboard doesn't carry type info
-            let clipboard_text = self.registers.get_clipboard();
-            // Check if the unnamed register has the same text - if so, use its type
-            let (default_text, default_type) = self.registers.get_default_with_type();
-            if default_text == clipboard_text {
-                (clipboard_text, default_type)
-            } else {
-                // Clipboard has different content (from external paste), treat as character
-                (clipboard_text, RegisterType::Character)
-            }
-        } else {
-            let (t, rt) = self.registers.get_default_with_type();
-            (t.to_string(), rt)
-        };
-        self.input.pending_register = None;
-        (text, reg_type)
+        match self.input.pending_register.take() {
+            Some(reg) => self.registers.get_with_type(Some(reg)),
+            None if !self.options.clipboard.is_empty() => self.registers.get_with_type(Some('+')),
+            None => self.registers.get_with_type(None),
+        }
     }
 
     /// Handles a bracketed paste event (for all supported modes, including chat input).

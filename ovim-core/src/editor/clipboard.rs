@@ -4,6 +4,7 @@
 //! observes one lazy external snapshot, then its own writes. Only its final
 //! write is published, unless execution explicitly crosses an external boundary.
 
+use super::RegisterType;
 use std::fmt::Debug;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -64,6 +65,9 @@ impl ClipboardBackend for MemoryClipboard {
 struct ClipboardState {
     /// Latest known text, also used when the OS clipboard is unavailable.
     fallback: String,
+    /// The platform supplies only text. Keep the shape of our last write
+    /// until we observe different text on the clipboard.
+    fallback_type: RegisterType,
     /// Whether fallback also represents this execution scope's snapshot.
     /// Keeping one owned string avoids copying every intermediate macro write.
     snapshot_valid: bool,
@@ -83,10 +87,12 @@ impl Clone for Clipboard {
     fn clone(&self) -> Self {
         // Cloning editing state must not duplicate responsibility for publishing
         // an in-flight command, or leave the clone inside an unfinishable scope.
+        let state = self.state();
         Self {
             backend: Arc::clone(&self.backend),
             state: Arc::new(Mutex::new(ClipboardState {
-                fallback: self.state().fallback.clone(),
+                fallback: state.fallback.clone(),
+                fallback_type: state.fallback_type,
                 ..ClipboardState::default()
             })),
         }
@@ -184,27 +190,39 @@ impl Clipboard {
     }
 
     pub(crate) fn read(&self) -> String {
+        self.read_with_type().0
+    }
+
+    pub(super) fn read_with_type(&self) -> (String, RegisterType) {
         let mut state = self.state();
         if state.execution_depth > 0 {
             // Pending local writes remain authoritative even if a caller
             // invalidates a snapshot before synchronizing external effects.
             if state.pending_write || state.snapshot_valid {
-                return state.fallback.clone();
+                return (state.fallback.clone(), state.fallback_type);
             }
         }
         let text = self
             .backend
             .read()
             .unwrap_or_else(|| state.fallback.clone());
-        state.fallback.clone_from(&text);
+        if state.fallback != text {
+            state.fallback.clone_from(&text);
+            state.fallback_type = RegisterType::Character;
+        }
         if state.execution_depth > 0 {
             state.snapshot_valid = true;
         }
-        text
+        (text, state.fallback_type)
     }
 
     pub(crate) fn write(&mut self, text: String) {
+        self.write_with_type(text, RegisterType::Character);
+    }
+
+    pub(super) fn write_with_type(&mut self, text: String, reg_type: RegisterType) {
         let mut state = self.state();
+        state.fallback_type = reg_type;
         state.fallback = text;
         if state.execution_depth > 0 {
             state.snapshot_valid = true;

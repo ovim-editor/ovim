@@ -416,6 +416,20 @@ fn test_clipboard_register_yank() {
 }
 
 #[test]
+fn explicit_clipboard_puts_preserve_linewise_yanks_and_deletes() {
+    let mut test = EditorTest::new("first\nsecond\n");
+    test.keys("\"+yy\"*p");
+    assert_eq!(test.buffer_content(), "first\nfirst\nsecond\n");
+    test.assert_cursor(1, 0);
+
+    let mut test = EditorTest::new("first\nsecond\n");
+    test.editor.options.clipboard.clear();
+    test.keys("\"*ddyiw\"+P");
+    assert_eq!(test.buffer_content(), "first\nsecond\n");
+    test.assert_cursor(0, 0);
+}
+
+#[test]
 fn test_selection_register() {
     let mut test = EditorTest::new("hello world");
 

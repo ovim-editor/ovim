@@ -3,9 +3,10 @@ use std::collections::HashMap;
 use super::clipboard::{Clipboard, ClipboardExecutionScope, ExternalClipboardScope};
 
 /// Type of content stored in a register
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum RegisterType {
     /// Character-wise (normal yank/delete)
+    #[default]
     Character,
     /// Line-wise (yy, dd, etc.)
     Line,
@@ -169,8 +170,8 @@ impl RegisterManager {
                 self.storage.yank = content;
             }
             Some('+') | Some('*') => {
-                // System clipboard - sync with system
-                self.clipboard.write(value);
+                self.storage.unnamed = content;
+                self.clipboard.write_with_type(value, reg_type);
             }
             Some('-') => {
                 self.storage.small_delete = content;
@@ -248,7 +249,7 @@ impl RegisterManager {
             Some('.') => (self.storage.last_inserted.clone(), RegisterType::Character),
             Some(':') => (self.storage.last_command.clone(), RegisterType::Character),
             Some('/') => (self.storage.last_search.clone(), RegisterType::Character),
-            Some('+') | Some('*') => (self.clipboard.read(), RegisterType::Character),
+            Some('+') | Some('*') => self.clipboard.read_with_type(),
             Some('_') => (String::new(), RegisterType::Character),
             Some('-') => (
                 self.storage.small_delete.text.clone(),
@@ -354,6 +355,10 @@ impl RegisterManager {
     /// Updates the clipboard registers (+ and *)
     pub fn set_clipboard(&mut self, text: String) {
         self.clipboard.write(text);
+    }
+
+    pub(super) fn set_clipboard_with_type(&mut self, text: String, reg_type: RegisterType) {
+        self.clipboard.write_with_type(text, reg_type);
     }
 
     /// Gets the current file name
@@ -513,11 +518,7 @@ mod tests {
         let scope = registers.execution_scope();
         registers.set_with_type(Some('+'), "local\n".into(), RegisterType::Line);
         assert_eq!(registers.get(Some('*')), "local\n");
-        // Preserve existing explicit clipboard register type semantics.
-        assert_eq!(
-            registers.get_with_type(Some('+')).1,
-            RegisterType::Character
-        );
+        assert_eq!(registers.get_with_type(Some('*')).1, RegisterType::Line);
         assert!(registers
             .list_registers()
             .contains(&("\"+".into(), "local^J".into())));
@@ -526,5 +527,13 @@ mod tests {
         let state = backend.state.lock().unwrap();
         assert_eq!(state.reads, 0);
         assert_eq!(state.writes, ["local\n"]);
+        drop(state);
+
+        assert_eq!(registers.get_with_type(Some('+')).1, RegisterType::Line);
+        backend.state.lock().unwrap().text = "external".into();
+        assert_eq!(
+            registers.get_with_type(Some('*')),
+            ("external".into(), RegisterType::Character)
+        );
     }
 }
