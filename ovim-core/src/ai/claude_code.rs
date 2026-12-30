@@ -16,7 +16,7 @@ pub(crate) use approval::permission_summary;
 mod sdk_install;
 
 const MAX_EVENT_BYTES: usize = 8 * 1024 * 1024;
-pub(crate) const SDK_VERSION: &str = "0.3.278";
+pub(crate) const SDK_VERSION: &str = "0.3.358";
 
 /// Claude Agent SDK permission modes. Keep the stable SDK values separate
 /// from their presentation so every frontend sends the same runtime contract.
@@ -73,75 +73,93 @@ pub(crate) const PERMISSION_CAPABILITY: super::AiPermissionModes = super::AiPerm
     options: PERMISSION_MODES,
 };
 
-// Curated defaults verified against Anthropic's model reference on 2026-09-29:
-// https://platform.claude.com/docs/en/models/overview
-// These are choices, not account entitlements. The installed CLI enforces access.
-// Other IDs/aliases remain available through /model or the profile configuration.
+// Claude Code owns account access and resolves its native family aliases.
+// https://code.claude.com/docs/en/model-config#adjust-effort-level
+const EFFORT_LEVELS: &[&str] = &["default", "low", "medium", "high", "xhigh", "max"];
+const EFFORT_LEVELS_4_6: &[&str] = &["default", "low", "medium", "high", "max"];
+
 pub(crate) struct ModelPreset {
     pub id: &'static str,
-    alias: &'static str,
-    supports_effort: bool,
-    default_effort: Option<&'static str>,
 }
 
 pub(crate) const MODEL_PRESETS: &[ModelPreset] = &[
+    ModelPreset { id: "default" },
     ModelPreset {
-        id: "default",
-        alias: "default",
-        supports_effort: true,
-        default_effort: None,
+        id: "claude-sonnet-5-6",
     },
     ModelPreset {
-        id: "claude-sonnet-5-5",
-        alias: "sonnet",
-        supports_effort: true,
-        default_effort: Some("high"),
+        id: "claude-opus-5-6",
     },
     ModelPreset {
-        id: "claude-opus-5-5",
-        alias: "opus",
-        supports_effort: true,
-        default_effort: Some("medium"),
-    },
-    ModelPreset {
-        id: "claude-fable-5-1",
-        alias: "fable",
-        supports_effort: true,
-        default_effort: Some("medium"),
+        id: "claude-fable-5-2",
     },
     ModelPreset {
         id: "claude-haiku-5-5",
-        alias: "haiku",
-        supports_effort: true,
-        default_effort: Some("medium"),
     },
 ];
 
-/// Known IDs the picker no longer offers. Saved selections and `/model` can
-/// still name them, and they keep their own effort support: Haiku 4.5 has none.
-const LEGACY_MODEL_PRESETS: &[ModelPreset] = &[ModelPreset {
-    id: "claude-haiku-4-5-20251001",
-    alias: "haiku-4-5",
-    supports_effort: false,
-    default_effort: None,
-}];
+fn model_and_context(model: &str) -> (&str, &str) {
+    for suffix in ["[1m]", "[200k]"] {
+        if let Some(base) = model.strip_suffix(suffix) {
+            return (base, suffix);
+        }
+    }
+    (model, "")
+}
 
-fn model_preset(model: &str) -> Option<&'static ModelPreset> {
-    let model = model.strip_suffix("[1m]").unwrap_or(model);
-    MODEL_PRESETS
-        .iter()
-        .chain(LEGACY_MODEL_PRESETS)
-        .find(|preset| preset.id == model || preset.alias == model)
+/// Expand Ovim's version shorthands while leaving native aliases and gateway
+/// model IDs for Claude Code to resolve.
+fn normalize_model(model: &str) -> String {
+    let (base, context) = model_and_context(model);
+    let short = base.strip_prefix("claude-").unwrap_or(base);
+    let version = short.replace('.', "-");
+    let canonical = format!("claude-{version}");
+    let known = MODEL_PRESETS.iter().any(|preset| preset.id == canonical)
+        || matches!(
+            canonical.as_str(),
+            "claude-fable-5"
+                | "claude-fable-5-1"
+                | "claude-opus-5-5"
+                | "claude-opus-5"
+                | "claude-opus-4-8"
+                | "claude-opus-4-7"
+                | "claude-opus-4-6"
+                | "claude-sonnet-5-5"
+                | "claude-sonnet-5"
+                | "claude-sonnet-4-6"
+        );
+    if known {
+        format!("{canonical}{context}")
+    } else {
+        model.to_owned()
+    }
+}
+
+pub(crate) fn reasoning_efforts(model: &str) -> &'static [&'static str] {
+    let model = normalize_model(model);
+    match model_and_context(&model).0 {
+        "claude-haiku-4-5-20251001" | "claude-haiku-4-5" | "haiku-4-5" => &["default"],
+        "claude-opus-4-6" | "claude-sonnet-4-6" => EFFORT_LEVELS_4_6,
+        _ => EFFORT_LEVELS,
+    }
 }
 
 pub(crate) fn supports_effort(model: &str) -> bool {
-    model_preset(model).is_none_or(|preset| preset.supports_effort)
+    reasoning_efforts(model) != ["default"]
 }
 
-// User-requested Fable default; Opus/Sonnet follow Anthropic's effort guidance:
-// https://platform.claude.com/docs/en/build-with-claude/effort
 pub(crate) fn default_effort(model: &str) -> Option<&'static str> {
-    model_preset(model).and_then(|preset| preset.default_effort)
+    let model = normalize_model(model);
+    match model_and_context(&model).0 {
+        "fable" | "opus" | "sonnet" | "haiku" | "claude-fable-5-2" | "claude-fable-5-1"
+        | "claude-opus-5-6" | "claude-opus-5-5" | "claude-sonnet-5-6" | "claude-haiku-5-5" => {
+            Some("medium")
+        }
+        "claude-opus-4-7" => Some("xhigh"),
+        "claude-fable-5" | "claude-opus-5" | "claude-opus-4-8" | "claude-opus-4-6"
+        | "claude-sonnet-5-5" | "claude-sonnet-5" | "claude-sonnet-4-6" => Some("high"),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -315,7 +333,8 @@ async fn read_event(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<Option<E
     }
 }
 
-pub(crate) async fn stream(request: Request, tx: UnboundedSender<StreamChunk>) -> Result<()> {
+pub(crate) async fn stream(mut request: Request, tx: UnboundedSender<StreamChunk>) -> Result<()> {
+    request.model = normalize_model(&request.model);
     let directory = tempfile::Builder::new().prefix("ovim-claude-").tempdir()?;
     std::fs::copy(
         sdk_install::ensure_sdk().await?,
@@ -525,8 +544,33 @@ mod tests {
     }
 
     #[test]
+    fn current_models_and_version_aliases_share_claude_code_effort_defaults() {
+        for (alias, model) in [
+            ("sonnet-5.6", "claude-sonnet-5-6"),
+            ("claude-opus-5.6", "claude-opus-5-6"),
+            ("fable-5.2", "claude-fable-5-2"),
+            ("haiku-5.5", "claude-haiku-5-5"),
+        ] {
+            assert!(MODEL_PRESETS.iter().any(|preset| preset.id == model));
+            assert_eq!(normalize_model(alias), model);
+            assert_eq!(default_effort(alias), Some("medium"));
+            assert_eq!(reasoning_efforts(model), EFFORT_LEVELS);
+        }
+    }
+
+    #[test]
+    fn claude_code_keeps_native_aliases_and_context_suffixes() {
+        assert_eq!(normalize_model("sonnet[1m]"), "sonnet[1m]");
+        assert_eq!(normalize_model("opus-5.6[200k]"), "claude-opus-5-6[200k]");
+        assert_eq!(normalize_model("gateway/sonnet-5.6"), "gateway/sonnet-5.6");
+        assert_eq!(reasoning_efforts("sonnet-4.6[1m]"), EFFORT_LEVELS_4_6);
+        assert_eq!(default_effort("claude-sonnet-5-5"), Some("high"));
+        assert_eq!(default_effort("claude-fable-5-1"), Some("medium"));
+    }
+
+    #[test]
     fn haiku_alias_names_the_current_model_and_keeps_effort() {
-        assert_eq!(model_preset("haiku").unwrap().id, "claude-haiku-5-5");
+        assert_eq!(normalize_model("haiku"), "haiku");
         assert!(supports_effort("haiku"));
         assert_eq!(default_effort("haiku"), Some("medium"));
         assert_eq!(default_effort("claude-haiku-5-5"), Some("medium"));
@@ -536,6 +580,7 @@ mod tests {
             .iter()
             .all(|preset| preset.id != "claude-haiku-4-5-20251001"));
         assert!(!supports_effort("claude-haiku-4-5-20251001"));
+        assert_eq!(reasoning_efforts("haiku-4-5"), ["default"]);
         assert_eq!(default_effort("claude-haiku-4-5-20251001"), None);
     }
 

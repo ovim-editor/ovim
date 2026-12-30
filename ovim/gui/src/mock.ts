@@ -193,7 +193,7 @@ export const mockSnapshot: GuiSnapshot = {
     },
     aiChat: {
         profile: "codex_sol",
-        profiles: [{ id: "codex_sol", provider: "codex", model: "gpt-6-sol" }],
+        profiles: [{ id: "codex_sol", provider: "codex", model: "gpt-6.2-sol" }],
         reasoningEffort: "medium",
         reasoningEffortSelection: "default",
         reasoningEfforts: ["default", "low", "medium", "high"],

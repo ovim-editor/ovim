@@ -11,6 +11,7 @@ mod config;
 pub(crate) mod exa;
 mod extract;
 pub mod formats;
+mod openai_responses;
 pub mod path_policy;
 pub mod project_context;
 pub mod prompt;
@@ -27,6 +28,7 @@ pub use chat_types::{
     ChatFocus, ChatMessage, ChatOpts, ChatRole, ConversationTree, StreamChunk, ToolCallInfo,
 };
 pub(crate) use codex_app_server::DurableCodexSession;
+pub(crate) use config::model_reasoning_efforts;
 pub use config::{
     default_api_key_env, infer_provider, infer_provider_with_openai_key, parse_edit_format_str,
     parse_provider_str,

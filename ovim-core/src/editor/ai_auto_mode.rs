@@ -2,7 +2,7 @@
 //!
 //! Auto mode runs the deterministic read-only allowlist immediately and sends
 //! every other program to Terra. The same review gates a provider-owned dynamic
-//! call (Codex app-server) and a local tool batch (direct Codex, OpenAI,
+//! call (Codex app-server) and a local tool batch (OpenAI,
 //! Anthropic, Ollama): only an in-scope `allow` verdict runs the program, a
 //! `deny` is reported to the model, and everything else pauses for the user.
 
@@ -130,7 +130,7 @@ impl Editor {
     pub(super) fn begin_dynamic_bash_auto_mode(
         &mut self,
         call: ToolCallInfo,
-        response: tokio::sync::oneshot::Sender<Result<String, String>>,
+        response: crate::ai::chat_types::DynamicToolSender,
         turn: crate::agent_runtime::PendingTurnRef,
         tool: crate::agent_runtime::PendingToolRef,
     ) {

@@ -54,7 +54,7 @@ impl Editor {
             });
             (receiver, task, "Working in the embedded browser")
         } else if matches!(call.name.as_str(), "web_search" | "web_fetch")
-            && self.ai_chat_uses_direct_codex()
+            && self.ai_chat_uses_codex()
         {
             let worker_call = call.clone();
             let (sender, receiver) = tokio::sync::oneshot::channel();

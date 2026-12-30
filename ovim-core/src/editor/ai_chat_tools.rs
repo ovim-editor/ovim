@@ -97,10 +97,10 @@ impl Editor {
             caps.network = false;
         }
 
-        // Web search belongs to the Ovim-owned direct Codex harness. It is a
+        // Web search belongs to the Codex profiles. It is a
         // read effect and needs neither shell permission nor Codex sandbox
         // access, but is advertised only when usable Exa credentials exist.
-        caps.network |= self.ai_chat_uses_direct_codex() && crate::ai::exa::credential().is_some();
+        caps.network |= self.ai_chat_uses_codex() && crate::ai::exa::credential().is_some();
 
         caps
     }
@@ -128,7 +128,7 @@ impl Editor {
         profile: &crate::ai::AiProfileConfig,
     ) -> Vec<serde_json::Value> {
         let caps = self.build_chat_capabilities();
-        let direct_codex = profile.provider == crate::ai::AiProviderKind::Codex;
+        let codex = profile.provider.uses_codex_app_server();
         let walkthrough_answer = self.ai_code_explanation_answering();
         let mut tools = self
             .ai_state
@@ -137,11 +137,11 @@ impl Editor {
             .into_iter()
             .filter(|tool| {
                 !crate::ai::tools::subagents::is_parent_control_tool(&tool.name)
-                    && (direct_codex
-                        || !matches!(
-                            tool.name.as_str(),
-                            "web_search" | "web_fetch" | "view_image"
-                        ))
+                    && match tool.name.as_str() {
+                        "web_search" | "web_fetch" => codex,
+                        "view_image" => codex || profile.uses_openai_responses(),
+                        _ => true,
+                    }
             })
             .cloned()
             .collect::<Vec<_>>();
@@ -929,10 +929,9 @@ impl Editor {
         {
             Some(SideEffect::Read) => match tc.name.as_str() {
                 "web_search" | "web_fetch" => {
-                    if !self.ai_chat_uses_direct_codex() {
+                    if !self.ai_chat_uses_codex() {
                         return ToolDispatchOutcome::Completed(ToolResult::Error(
-                            "Exa web tools are available only with the direct Codex/Ovim harness"
-                                .to_string(),
+                            "Exa web tools are available only with the Codex profiles".to_string(),
                         ));
                     }
                     let outcome = crate::ai::exa::execute(&tc.name, &tc.arguments);
@@ -1744,7 +1743,7 @@ impl Editor {
         }
     }
 
-    fn take_tool_result_images(
+    pub(super) fn take_tool_result_images(
         &mut self,
         tool_call_id: &str,
     ) -> Vec<crate::ai::chat_types::ImageAttachment> {

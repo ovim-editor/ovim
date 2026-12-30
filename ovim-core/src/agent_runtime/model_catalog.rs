@@ -4,7 +4,7 @@
 //! name. Profiles may carry different credentials, endpoints, scopes, and
 //! tool allowlists even when they name the same provider model.
 
-use crate::ai::{AiConfig, AiProviderKind};
+use crate::ai::{model_reasoning_efforts, AiConfig, AiProviderKind};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -194,59 +194,29 @@ pub struct ProviderModelMetadata {
     pub available: bool,
 }
 
-/// Built-in capability metadata for Ovim's first-party direct-Codex routes.
-///
-/// Keep model capability knowledge here rather than smuggling one profile's
-/// default effort into the delegated-agent contract.
+/// API profiles can run Ovim tools against an isolated child snapshot.
 pub fn builtin_subagent_model_metadata(config: &AiConfig) -> Vec<ProviderModelMetadata> {
     config
         .profiles
         .values()
         .filter_map(|profile| {
-            if profile.provider != AiProviderKind::Codex {
+            if !matches!(
+                profile.provider,
+                AiProviderKind::OpenAi | AiProviderKind::Anthropic
+            ) {
                 return None;
             }
-            let (efforts, default) = match profile.model.as_str() {
-                "gpt-6-sol" | "gpt-6-luna" => (
-                    vec![
-                        ReasoningEffort::none(),
-                        ReasoningEffort::low(),
-                        ReasoningEffort::medium(),
-                        ReasoningEffort::high(),
-                        ReasoningEffort::xhigh(),
-                        ReasoningEffort::max(),
-                    ],
-                    ReasoningEffort::medium(),
-                ),
-                "gpt-5.6-luna" => (vec![ReasoningEffort::max()], ReasoningEffort::max()),
-                "gpt-6-astra" | "gpt-6.1-sol" | "gpt-5.6-terra" => (
-                    vec![
-                        ReasoningEffort::low(),
-                        ReasoningEffort::medium(),
-                        ReasoningEffort::high(),
-                        ReasoningEffort::xhigh(),
-                        ReasoningEffort::max(),
-                    ],
-                    ReasoningEffort::medium(),
-                ),
-                "gpt-5.6-sol" => (
-                    vec![
-                        ReasoningEffort::low(),
-                        ReasoningEffort::medium(),
-                        ReasoningEffort::high(),
-                        ReasoningEffort::xhigh(),
-                        ReasoningEffort::max(),
-                    ],
-                    ReasoningEffort::high(),
-                ),
-                _ => return None,
-            };
+            let (efforts, default) = model_reasoning_efforts(profile.provider, &profile.model)?;
             Some(ProviderModelMetadata {
                 profile_name: profile.name.clone(),
                 provider: profile.provider,
                 model: profile.model.clone(),
-                supported_reasoning_efforts: efforts.into_iter().collect(),
-                default_reasoning_effort: default,
+                supported_reasoning_efforts: efforts
+                    .iter()
+                    .filter(|&&effort| effort != "default")
+                    .map(|&effort| ReasoningEffort(effort.into()))
+                    .collect(),
+                default_reasoning_effort: ReasoningEffort(default.into()),
                 supports_tools: true,
                 available: true,
             })
@@ -296,6 +266,8 @@ impl SubagentModelCatalog {
                     detail: "profile and model names must be non-empty".into(),
                 });
             }
+            let supports_children =
+                profile.provider.supports_ovim_tools() && !profile.provider.uses_codex_app_server();
             let discovered = metadata_by_profile.remove(profile_name);
             let (supported_reasoning_efforts, default_reasoning_effort, supports_tools, available) =
                 if let Some(discovered) = discovered {
@@ -318,8 +290,7 @@ impl SubagentModelCatalog {
                     )
                 } else {
                     let effort = configured_effort(profile_name, profile)?;
-                    let child_supported = profile.provider.supports_ovim_tools()
-                        && profile.provider != AiProviderKind::CodexAppServer;
+                    let child_supported = profile.provider.supports_ovim_tools();
                     (
                         BTreeSet::from([effort.clone()]),
                         effort,
@@ -348,8 +319,8 @@ impl SubagentModelCatalog {
                 model: profile.model.clone(),
                 supported_reasoning_efforts,
                 default_reasoning_effort,
-                supports_tools,
-                available,
+                supports_tools: supports_tools && supports_children,
+                available: available && supports_children,
             };
             if entries.insert(id.clone(), entry).is_some() {
                 return Err(ModelCatalogError::AmbiguousModelId(id));
@@ -749,7 +720,7 @@ mod tests {
     ) -> ProviderModelMetadata {
         ProviderModelMetadata {
             profile_name: profile_name.into(),
-            provider: AiProviderKind::Codex,
+            provider: AiProviderKind::OpenAi,
             model: model.into(),
             supported_reasoning_efforts: efforts.iter().cloned().collect(),
             default_reasoning_effort: efforts[0].clone(),
@@ -759,69 +730,106 @@ mod tests {
     }
 
     #[test]
-    fn builtin_codex_routes_encode_effort_guidance() {
-        let config = config_with_profiles(vec![
-            ("luna6", AiProviderKind::Codex, "gpt-6-luna", Some("max")),
-            ("sol6", AiProviderKind::Codex, "gpt-6-sol", Some("medium")),
-            ("luna", AiProviderKind::Codex, "gpt-5.6-luna", Some("low")),
-            ("terra", AiProviderKind::Codex, "gpt-5.6-terra", Some("low")),
-            ("sol", AiProviderKind::Codex, "gpt-5.6-sol", Some("low")),
-            (
-                "astra",
-                AiProviderKind::Codex,
-                "gpt-6-astra",
-                Some("medium"),
-            ),
-        ]);
-        let metadata = builtin_subagent_model_metadata(&config);
-        let catalog = SubagentModelCatalog::from_config_with_metadata(&config, metadata).unwrap();
-
-        for (profile, model) in [("luna6", "gpt-6-luna"), ("sol6", "gpt-6-sol")] {
-            let entry = catalog.entry(&catalog_model_id(profile, model)).unwrap();
-            assert_eq!(
-                entry.supported_reasoning_efforts,
-                BTreeSet::from([
-                    ReasoningEffort::none(),
-                    ReasoningEffort::low(),
-                    ReasoningEffort::medium(),
-                    ReasoningEffort::high(),
-                    ReasoningEffort::xhigh(),
-                    ReasoningEffort::max(),
-                ])
-            );
-            assert_eq!(entry.default_reasoning_effort, ReasoningEffort::medium());
-        }
-
-        let luna = catalog
-            .entry(&catalog_model_id("luna", "gpt-5.6-luna"))
-            .unwrap();
-        assert_eq!(
-            luna.supported_reasoning_efforts,
-            BTreeSet::from([ReasoningEffort::max()])
-        );
-        assert_eq!(luna.default_reasoning_effort, ReasoningEffort::max());
-
-        for (profile, model, default) in [
-            ("terra", "gpt-5.6-terra", ReasoningEffort::medium()),
-            ("astra", "gpt-6-astra", ReasoningEffort::medium()),
-            ("sol", "gpt-5.6-sol", ReasoningEffort::high()),
+    fn openai_api_models_support_exact_subagent_routing() {
+        for (model, can_disable_reasoning) in [
+            ("gpt-6.3-astra", false),
+            ("gpt-6.2-astra", false),
+            ("gpt-6.2-sol", false),
+            ("gpt-6.1-terra", true),
+            ("gpt-6-luna", true),
         ] {
-            let entry = catalog.entry(&catalog_model_id(profile, model)).unwrap();
-            assert!(entry
-                .supported_reasoning_efforts
-                .contains(&ReasoningEffort::low()));
-            assert!(entry
-                .supported_reasoning_efforts
-                .contains(&ReasoningEffort::max()));
-            assert_eq!(entry.default_reasoning_effort, default);
+            let config =
+                config_with_profiles(vec![("custom", AiProviderKind::OpenAi, model, None)]);
+            let catalog = SubagentModelCatalog::from_config_with_metadata(
+                &config,
+                builtin_subagent_model_metadata(&config),
+            )
+            .unwrap();
+            let route_id = catalog_model_id("custom", model);
+            let entry = catalog.entry(&route_id).unwrap();
+            let mut efforts = BTreeSet::from([
+                ReasoningEffort::low(),
+                ReasoningEffort::medium(),
+                ReasoningEffort::high(),
+                ReasoningEffort::xhigh(),
+                ReasoningEffort::max(),
+            ]);
+            if can_disable_reasoning {
+                efforts.insert(ReasoningEffort::none());
+            }
+            assert_eq!(entry.default_reasoning_effort, ReasoningEffort::medium());
+            assert_eq!(entry.supported_reasoning_efforts, efforts);
+            let route = catalog
+                .resolve(
+                    &RequestedModelRoute::exact(&route_id, ReasoningEffort::max()),
+                    true,
+                )
+                .unwrap();
+            assert_eq!(route.model, model);
         }
+    }
+
+    #[test]
+    fn codex_subscription_profiles_are_unavailable_for_snapshot_children() {
+        for provider in [AiProviderKind::Codex, AiProviderKind::CodexAppServer] {
+            let config =
+                config_with_profiles(vec![("custom", provider, "gpt-6.3-astra", Some("max"))]);
+            let catalog = SubagentModelCatalog::from_config_with_metadata(
+                &config,
+                builtin_subagent_model_metadata(&config),
+            )
+            .unwrap();
+            let route_id = catalog_model_id("custom", "gpt-6.3-astra");
+            assert_eq!(
+                catalog.resolve(
+                    &RequestedModelRoute::exact(&route_id, ReasoningEffort::max()),
+                    true
+                ),
+                Err(ModelRouteError::UnavailableModel(route_id))
+            );
+        }
+    }
+
+    #[test]
+    fn app_server_reasoning_modes_follow_model_capabilities() {
+        let (astra_efforts, astra_default) =
+            model_reasoning_efforts(AiProviderKind::CodexAppServer, "gpt-6.3-astra").unwrap();
+        let (sol_efforts, sol_default) =
+            model_reasoning_efforts(AiProviderKind::CodexAppServer, "gpt-6.2-sol").unwrap();
+        let (luna_efforts, luna_default) =
+            model_reasoning_efforts(AiProviderKind::CodexAppServer, "gpt-6-luna").unwrap();
+
+        assert_eq!(astra_default, "medium");
+        assert_eq!(sol_default, "low");
+        assert_eq!(luna_default, "medium");
+        assert_eq!(
+            astra_efforts,
+            &[
+                "default",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max",
+                "ultra",
+                "persistent"
+            ]
+        );
+        assert_eq!(
+            sol_efforts,
+            &["default", "low", "medium", "high", "xhigh", "max", "ultra"]
+        );
+        assert_eq!(
+            luna_efforts,
+            &["default", "low", "medium", "high", "xhigh", "max"]
+        );
     }
 
     #[test]
     fn resolves_exact_profile_model_and_effort() {
         let config = config_with_profiles(vec![(
             "codex-default",
-            AiProviderKind::Codex,
+            AiProviderKind::OpenAi,
             "gpt-5.6-terra",
             Some("low"),
         )]);
@@ -836,7 +844,7 @@ mod tests {
 
         assert_eq!(resolved.catalog_model_id, id);
         assert_eq!(resolved.profile_name, "codex-default");
-        assert_eq!(resolved.provider, "codex");
+        assert_eq!(resolved.provider, "openai");
         assert_eq!(resolved.model, "gpt-5.6-terra");
         assert_eq!(resolved.reasoning_effort, ReasoningEffort::low());
         assert_eq!(resolved.resolution, ModelRouteResolution::Exact);
@@ -848,7 +856,7 @@ mod tests {
         assert!(ReasoningEffort::new("HIGH!").is_err());
         let config = config_with_profiles(vec![(
             "codex-default",
-            AiProviderKind::Codex,
+            AiProviderKind::OpenAi,
             "gpt-5.6-terra",
             Some("low"),
         )]);
@@ -873,13 +881,13 @@ mod tests {
         let config = config_with_profiles(vec![
             (
                 "codex/fast",
-                AiProviderKind::Codex,
+                AiProviderKind::OpenAi,
                 "org/gpt-5.6-terra",
                 Some("low"),
             ),
             (
                 "codex-safe",
-                AiProviderKind::Codex,
+                AiProviderKind::OpenAi,
                 "org/gpt-5.6-terra",
                 Some("low"),
             ),
@@ -900,7 +908,7 @@ mod tests {
     fn unavailable_model_fails_closed_without_allocating_a_guess() {
         let config = config_with_profiles(vec![(
             "codex-default",
-            AiProviderKind::Codex,
+            AiProviderKind::OpenAi,
             "gpt-5.6-terra",
             Some("low"),
         )]);
@@ -932,13 +940,13 @@ mod tests {
         let config = config_with_profiles(vec![
             (
                 "preferred",
-                AiProviderKind::Codex,
+                AiProviderKind::OpenAi,
                 "gpt-5.6-sol",
                 Some("high"),
             ),
             (
                 "fallback",
-                AiProviderKind::Codex,
+                AiProviderKind::OpenAi,
                 "gpt-5.6-terra",
                 Some("low"),
             ),

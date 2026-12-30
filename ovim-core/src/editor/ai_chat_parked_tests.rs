@@ -15,11 +15,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::oneshot;
 
-type DynamicResponse = oneshot::Receiver<Result<String, String>>;
+type DynamicResponse = oneshot::Receiver<crate::ai::chat_types::DynamicToolResult>;
 type DynamicCall = (
     PendingTurnRef,
     PendingToolRef,
-    oneshot::Sender<Result<String, String>>,
+    crate::ai::chat_types::DynamicToolSender,
 );
 
 fn chat_editor() -> Editor {
@@ -74,7 +74,7 @@ fn dynamic_call(
 ) -> (
     PendingTurnRef,
     PendingToolRef,
-    oneshot::Sender<Result<String, String>>,
+    crate::ai::chat_types::DynamicToolSender,
     DynamicResponse,
 ) {
     let turn = editor.begin_ai_runtime_turn("dynamic").unwrap();

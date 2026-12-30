@@ -54,10 +54,15 @@ pub(super) fn chat_setup(editor: &Editor) -> Option<GuiChatSetup> {
                     ("Not now", "Escape"),
                 ],
             ),
-            CodexAuthDialogPhase::Refreshing => (
-                "Refreshing Codex sign-in",
-                "Your draft and selection are preserved while Ovim refreshes its credentials."
+            CodexAuthDialogPhase::CheckingAccount => (
+                "Checking Codex sign-in",
+                "Checking sign-in with the installed Codex CLI."
                     .to_string(),
+                vec![("Cancel", "Escape")],
+            ),
+            CodexAuthDialogPhase::StartingBrowser => (
+                "Starting Codex sign-in",
+                "Waiting for Codex to provide the browser sign-in link.".to_string(),
                 vec![("Cancel", "Escape")],
             ),
             CodexAuthDialogPhase::PreparingDeviceCode => (

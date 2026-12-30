@@ -1420,7 +1420,7 @@ mod tests {
 
         assert!(editor.finish_code_explanation(false));
         let provider_result = response_rx.await.unwrap().unwrap();
-        assert!(provider_result.contains("completed the walkthrough"));
+        assert!(provider_result.text.contains("completed the walkthrough"));
         assert!(!editor.ai_chat_has_pending_code_explanation());
         let events = editor.ai_state.agent_runtime.events(&run_id).unwrap();
         assert!(matches!(
@@ -1818,7 +1818,7 @@ mod tests {
             );
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-        let result = response_rx.await.unwrap().unwrap();
+        let result = response_rx.await.unwrap().unwrap().text;
         assert!(result.contains("completed"), "{result}");
         assert!(editor.status_message().is_empty());
         let events = editor.ai_state.agent_runtime.events(&run_id).unwrap();
@@ -1849,7 +1849,7 @@ mod tests {
     fn attach_finished_classifier(
         editor: &mut Editor,
         result: Result<crate::ai::auto_mode::ClassifierVerdict, String>,
-    ) -> tokio::sync::oneshot::Receiver<Result<String, String>> {
+    ) -> tokio::sync::oneshot::Receiver<crate::ai::chat_types::DynamicToolResult> {
         let turn = editor.begin_ai_runtime_turn("review command").unwrap();
         let call = ToolCallInfo {
             id: "classifier-call".into(),

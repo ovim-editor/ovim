@@ -54,7 +54,7 @@ impl Editor {
     /// back to the profile's editing system prompt (which asks for JSON).
     fn build_chat_system_prompt(&self, profile: &crate::ai::AiProfileConfig) -> String {
         let caps = self.build_chat_capabilities();
-        let direct_codex = profile.provider == crate::ai::AiProviderKind::Codex;
+        let codex = profile.provider.uses_codex_app_server();
         let parent_tools = self.ai_subagent_parent_tools();
         let mut tools = self
             .ai_state
@@ -63,11 +63,11 @@ impl Editor {
             .into_iter()
             .filter(|tool| {
                 !crate::ai::tools::subagents::is_parent_control_tool(&tool.name)
-                    && (direct_codex
-                        || !matches!(
-                            tool.name.as_str(),
-                            "web_search" | "web_fetch" | "view_image"
-                        ))
+                    && match tool.name.as_str() {
+                        "web_search" | "web_fetch" => codex,
+                        "view_image" => codex || profile.uses_openai_responses(),
+                        _ => true,
+                    }
             })
             .collect::<Vec<_>>();
         tools.extend(parent_tools.iter());
@@ -204,12 +204,12 @@ impl Editor {
         let mut profile = self
             .ai_chat_resolved_profile()
             .ok_or_else(|| anyhow::anyhow!("No AI profile '{}' configured", profile_name))?;
-        if let Some(effort) = chat.reasoning_effort_override.as_ref() {
-            profile.reasoning_effort = Some(effort.clone());
-        }
-
         if profile.provider.owns_agent_loop() {
             return self.spawn_external_agent(profile);
+        }
+        let selection = self.ai_chat_reasoning_effort_selection();
+        if selection != "default" {
+            profile.reasoning_effort = Some(selection);
         }
 
         let model_name = profile.model.clone();
@@ -293,7 +293,7 @@ impl Editor {
         let working_file_path = self.buffers[self.current_buffer_index]
             .file_path()
             .map(ToString::to_string);
-        let codex_session_key = if profile.provider == crate::ai::AiProviderKind::CodexAppServer {
+        let codex_session_key = if profile.provider.uses_codex_app_server() {
             let (buffer_id, conversation_name) = self.ai_chat_conversation_key();
             let branch_generation = self
                 .conversation()
@@ -311,8 +311,7 @@ impl Editor {
             .as_deref()
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("no active agent turn"))?;
-        let durable_codex_session = if profile.provider == crate::ai::AiProviderKind::CodexAppServer
-        {
+        let durable_codex_session = if profile.provider.uses_codex_app_server() {
             self.ai_state.durable_runs.as_ref().map(|services| {
                 crate::ai::DurableCodexSession::new(
                     services.catalog.clone(),
@@ -362,8 +361,7 @@ impl Editor {
         }
 
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let (steer_tx, steer_rx) = if profile.provider == crate::ai::AiProviderKind::CodexAppServer
-        {
+        let (steer_tx, steer_rx) = if profile.provider.uses_codex_app_server() {
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
             (Some(tx), Some(rx))
         } else {
@@ -376,12 +374,11 @@ impl Editor {
             } else {
                 Some(tool_schemas.as_slice())
             };
-            let provider_system_prompt =
-                if profile.provider == crate::ai::AiProviderKind::CodexAppServer {
-                    stable_system_prompt.as_deref()
-                } else {
-                    system_prompt.as_deref()
-                };
+            let provider_system_prompt = if profile.provider.uses_codex_app_server() {
+                stable_system_prompt.as_deref()
+            } else {
+                system_prompt.as_deref()
+            };
             if let Err(e) = stream_ai_chat_with_codex_session(
                 &profile,
                 &messages,

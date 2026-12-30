@@ -140,11 +140,9 @@ vim.opt.tabstop = 4
 vim.opt.shiftwidth = 4
 vim.opt.scrolloff = 10
 
--- AI: Codex supplies inference from your ChatGPT subscription. Ovim is the
--- agent harness: it owns context, tools, approvals, edits, and shell programs.
--- On first use, press Enter in Ovim's sign-in dialog to authenticate in your
--- browser. Ovim keeps and refreshes credentials independently from Codex CLI.
--- Exa web search is offered the first time an agent needs it; set it up with /exa.
+-- Install the Codex CLI and run `codex login` or use the sign-in prompt in Ovim.
+-- Codex manages the session. Ovim supplies editor tools and checks approvals.
+-- For API billing, select an OpenAI or Anthropic API profile instead.
 vim.ai.setup({
   default_profile = "codex_terra",
   contexts = {
@@ -155,8 +153,8 @@ vim.ai.setup({
   profiles = {
     codex_sol = {
       provider = "codex",
-      model = "gpt-6.1-sol",
-      reasoning_effort = "medium",
+      model = "gpt-6.2-sol",
+      reasoning_effort = "low",
     },
     codex_luna = {
       provider = "codex",
@@ -165,7 +163,7 @@ vim.ai.setup({
     },
     codex_terra = {
       provider = "codex",
-      model = "gpt-5.6-terra",
+      model = "gpt-6.1-terra",
       reasoning_effort = "low",
     },
   },

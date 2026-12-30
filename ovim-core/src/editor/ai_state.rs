@@ -46,7 +46,8 @@ pub struct AiSelectionSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CodexAuthDialogPhase {
     Offer,
-    Refreshing,
+    CheckingAccount,
+    StartingBrowser,
     PreparingDeviceCode,
     WaitingForDeviceCode,
     WaitingForBrowser,
@@ -75,15 +76,8 @@ pub(crate) struct CodexAuthDialog {
     pub resume: CodexAuthResume,
 }
 
-pub(crate) enum PendingCodexAuthReceiver {
-    Completion(tokio::sync::oneshot::Receiver<anyhow::Result<()>>),
-    DeviceCode(
-        tokio::sync::oneshot::Receiver<anyhow::Result<crate::ai::codex_auth::DeviceLoginCode>>,
-    ),
-}
-
 pub(crate) struct PendingCodexAuth {
-    pub receiver: PendingCodexAuthReceiver,
+    pub receiver: tokio::sync::mpsc::UnboundedReceiver<crate::ai::codex_auth::AuthEvent>,
     pub task: tokio::task::JoinHandle<()>,
 }
 
@@ -123,6 +117,7 @@ pub struct AiState {
     pub(crate) codex_auth_dialog: Option<CodexAuthDialog>,
     /// First-run "how should chat run inference?" chooser.
     pub(crate) provider_choice_dialog: Option<super::ai_provider_choice::ProviderChoiceDialog>,
+    pub(crate) codex_account_ready: bool,
     pub(crate) pending_codex_auth: Option<PendingCodexAuth>,
     pub(crate) pending_external_url: Option<String>,
     pub active_profile: String,
@@ -204,6 +199,7 @@ impl AiState {
             claude_untrusted_noted: std::collections::HashSet::new(),
             codex_auth_dialog: None,
             provider_choice_dialog: None,
+            codex_account_ready: false,
             pending_codex_auth: None,
             pending_external_url: None,
             active_profile: default_profile,

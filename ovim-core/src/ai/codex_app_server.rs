@@ -13,15 +13,15 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, OnceLock};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc::UnboundedSender;
 
 const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const PROVIDER_SESSION_NAME: &str = "codex";
 const OVIM_TOOL_NAMESPACE: &str = "ovim";
-const PROVIDER_CONFIGURATION_VERSION: u32 = 1;
-pub(crate) const AUTO_MODE_CLASSIFIER_MODEL: &str = "gpt-5.6-terra";
+const PROVIDER_CONFIGURATION_VERSION: u32 = 2;
+pub(crate) const AUTO_MODE_CLASSIFIER_MODEL: &str = "gpt-6.1-terra";
 pub(crate) const AUTO_MODE_CLASSIFIER_EFFORT: &str = "low";
 pub(crate) const AUTO_MODE_CLASSIFIER_EPHEMERAL_THREAD: bool = true;
 
@@ -502,7 +502,7 @@ impl AppServerClient {
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()
             .context(
@@ -516,12 +516,6 @@ impl AppServerClient {
             .stdout
             .take()
             .context("Codex app-server has no stdout")?;
-        if let Some(mut stderr) = child.stderr.take() {
-            tokio::spawn(async move {
-                let mut discarded = Vec::new();
-                let _ = stderr.read_to_end(&mut discarded).await;
-            });
-        }
         Ok(Self {
             child,
             stdin,
@@ -534,7 +528,7 @@ impl AppServerClient {
     /// Test seam: wraps an already-spawned process that speaks the app-server
     /// protocol on its stdio.
     #[cfg(test)]
-    fn from_child(mut child: Child) -> Result<Self> {
+    pub(crate) fn from_child(mut child: Child) -> Result<Self> {
         let stdin = child.stdin.take().context("fake app-server has no stdin")?;
         let stdout = child
             .stdout
@@ -553,7 +547,7 @@ impl AppServerClient {
         matches!(self.child.try_wait(), Ok(None))
     }
 
-    fn request_id(&mut self) -> i64 {
+    pub(crate) fn request_id(&mut self) -> i64 {
         let id = self.next_request_id;
         self.next_request_id += 1;
         id
@@ -571,13 +565,20 @@ impl AppServerClient {
         let mut params = json!({
             "model": profile.model,
             "cwd": cwd,
+            "environments": [],
             "approvalPolicy": "never",
             "sandbox": "read-only",
             "ephemeral": ephemeral,
             "serviceName": "ovim",
             "developerInstructions": format!("{instructions}\n\n{tool_instruction}"),
         });
-        if !tools.is_empty() {
+        if ephemeral && tools.is_empty() {
+            // Edits and approval classifications need only the supplied input.
+            // Keep native tools, user MCP servers and project instructions out.
+            params["isolatedDynamicTools"] = json!(true);
+            params["baseInstructions"] = json!("You are a coding assistant in Ovim.");
+            params["dynamicTools"] = json!([]);
+        } else if !tools.is_empty() {
             params["dynamicTools"] = codex_dynamic_tool_specs(tools);
         }
         let request_id = self.request_id();
@@ -637,7 +638,7 @@ impl AppServerClient {
             .await
     }
 
-    async fn send(&mut self, value: Value) -> Result<()> {
+    pub(crate) async fn send(&mut self, value: Value) -> Result<()> {
         let mut encoded = serde_json::to_vec(&value)?;
         encoded.push(b'\n');
         self.stdin
@@ -648,7 +649,7 @@ impl AppServerClient {
         Ok(())
     }
 
-    async fn next_message(&mut self) -> Result<Value> {
+    pub(crate) async fn next_message(&mut self) -> Result<Value> {
         if let Some(message) = self.pending_messages.pop_front() {
             return Ok(message);
         }
@@ -667,15 +668,16 @@ impl AppServerClient {
         if read == 0 {
             bail!("Codex app-server closed the connection unexpectedly");
         }
-        serde_json::from_str(line.trim_end())
-            .with_context(|| format!("invalid JSON from Codex app-server: {}", line.trim_end()))
+        serde_json::from_str(line.trim_end()).context("invalid JSON from Codex app-server")
     }
 
-    async fn wait_for_response(
+    pub(crate) async fn wait_for_response(
         &mut self,
         id: i64,
         stream_tx: Option<&UnboundedSender<StreamChunk>>,
     ) -> Result<Value> {
+        // Bound RPC acknowledgements, never the running turn or user approval.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
         loop {
             // A response can only arrive after its request was sent, so
             // nothing already buffered in `pending_messages` can match `id`;
@@ -683,7 +685,17 @@ impl AppServerClient {
             // `next_message`. Dropping them instead would lose deltas, leave
             // server-to-client tool requests unanswered, and could swallow
             // `turn/completed`, hanging the turn.
-            let message = self.read_message().await?;
+            let message = tokio::time::timeout_at(deadline, self.read_message())
+                .await
+                .context("Codex app-server request timed out")??;
+            if message.get("id").is_some()
+                && message
+                    .get("method")
+                    .is_some_and(|method| method != "item/tool/call")
+            {
+                self.reject_unsupported_request(&message).await?;
+                continue;
+            }
             // A server-to-client request (e.g. `item/tool/call`) carries both
             // a `method` and its own id namespace — only an id WITHOUT a
             // method is a response to us.
@@ -702,6 +714,14 @@ impl AppServerClient {
             emit_delta(&message, stream_tx);
             self.pending_messages.push_back(message);
         }
+    }
+
+    async fn reject_unsupported_request(&mut self, message: &Value) -> Result<()> {
+        self.send(json!({
+            "id": message["id"],
+            "error": { "code": -32601, "message": "Unsupported Codex request in Ovim" }
+        }))
+        .await
     }
 
     pub(crate) async fn stream_turn(
@@ -754,6 +774,10 @@ impl AppServerClient {
                         }
                     }
                 }
+                continue;
+            }
+            if message.get("id").is_some() && message.get("method").is_some() {
+                self.reject_unsupported_request(&message).await?;
                 continue;
             }
             match message.get("method").and_then(Value::as_str) {
@@ -887,16 +911,9 @@ impl AppServerClient {
         let result = response_rx
             .await
             .map_err(|_| anyhow!("ovim dropped the response for '{}'", call.tool))?;
-        let (text, success) = match result {
-            Ok(text) => (text, true),
-            Err(error) => (error, false),
-        };
         self.send(json!({
             "id": call.response_id,
-            "result": {
-                "contentItems": [{ "type": "inputText", "text": text }],
-                "success": success,
-            }
+            "result": dynamic_tool_result(result),
         }))
         .await
     }
@@ -948,13 +965,28 @@ fn apply_provider_steer_update(
     }
 }
 
+fn dynamic_tool_result(result: super::chat_types::DynamicToolResult) -> Value {
+    let success = result.is_ok();
+    let (text, images) = match result {
+        Ok(output) => (output.text, output.images),
+        Err(error) => (error, Vec::new()),
+    };
+    let mut items = vec![json!({"type": "inputText", "text": text})];
+    items.extend(images.iter().map(|image| {
+        json!({
+            "type": "inputImage", "imageUrl": image.data_url(),
+        })
+    }));
+    json!({"contentItems": items, "success": success})
+}
+
 fn codex_tool_instruction(tools: &[Value]) -> &'static str {
     if tools.is_empty() {
         return "Do not run commands, use tools, or modify files. Return the requested answer only; ovim owns all tool execution, edits, validation, and approvals.";
     }
 
     if codex_tools_allow_writes(tools) {
-        "The project is writable through the `ovim` dynamic tool namespace. Codex's built-in sandbox is intentionally read-only, but that does not make the Ovim workspace read-only. Use `ovim.apply_patch_at_path` for existing files or with an `*** Add File` section for a new file. `ovim.create_file` and `ovim.write_file_at_path` also create new files. All three create missing parent directories. Use the other `ovim` mutation tools when appropriate and `ovim.bash` for commands. Ovim records, authorizes, and executes these tools against the live editor and project. Never use Codex's built-in shell, apply_patch, file, or mutation tools. If a Codex built-in reports a read-only sandbox, retry with the corresponding `ovim` tool instead of asking the user to enable write access."
+        "This chat can request changes through the `ovim` dynamic tool namespace, subject to editor permissions and user approval. Use `ovim.apply_patch_at_path` for existing files or with an `*** Add File` section for a new file. `ovim.create_file` and `ovim.write_file_at_path` also create new files. All three create missing parent directories. Use the other `ovim` mutation tools when appropriate and `ovim.bash` for commands. Ovim records, authorizes, and executes these tools against the live editor and project. Never use Codex's built-in shell, apply_patch, file, or mutation tools. Respect denials and never retry a denied action through another tool."
     } else {
         "Use the read-only tools in the `ovim` dynamic tool namespace when they help answer the request. This chat has no Ovim mutation or shell tools, so do not modify files or run commands. Never use Codex's built-in shell, apply_patch, file, or mutation tools."
     }
@@ -1005,6 +1037,7 @@ fn thread_resume_params(profile: &AiProfileConfig, cwd: &Path, thread_id: &str) 
     json!({
         "threadId": thread_id,
         "model": profile.model,
+        "environments": [],
         "cwd": cwd,
         "approvalPolicy": "never",
         "sandbox": "read-only",
@@ -1049,7 +1082,7 @@ fn turn_start_params(
         "input": turn_input,
         "model": profile.model,
     });
-    if let Some(effort) = profile.reasoning_effort.as_deref() {
+    if let Some(effort) = profile.resolve_reasoning_effort(None) {
         params["effort"] = json!(effort);
     }
     if let Some(output_schema) = options.output_schema {
@@ -1344,17 +1377,35 @@ mod tests {
     }
 
     #[test]
+    fn dynamic_tool_images_are_returned_as_codex_input_items() {
+        use crate::ai::chat_types::{DynamicToolOutput, ImageAttachment};
+        let result = dynamic_tool_result(Ok(DynamicToolOutput {
+            text: "image".into(),
+            images: vec![ImageAttachment {
+                path: "fixture.png".into(),
+                mime_type: "image/png".into(),
+                data: vec![1, 2, 3],
+            }],
+        }));
+        assert_eq!(
+            result["contentItems"][1],
+            json!({"type":"inputImage","imageUrl":"data:image/png;base64,AQID"})
+        );
+        assert_eq!(result["success"], true);
+        assert_eq!(dynamic_tool_result(Err("denied".into()))["success"], false);
+    }
+
+    #[test]
     fn dynamic_tool_instruction_distinguishes_writable_ovim_tools_from_codex_sandbox() {
         let instruction = codex_tool_instruction(&[
             tool_schema("read_file_at_path"),
             tool_schema("apply_patch_at_path"),
             tool_schema("bash"),
         ]);
-        assert!(instruction.contains("project is writable"));
+        assert!(instruction.contains("subject to editor permissions"));
         assert!(instruction.contains("`ovim.apply_patch_at_path`"));
         assert!(instruction.contains("`ovim.bash`"));
-        assert!(instruction.contains("built-in sandbox is intentionally read-only"));
-        assert!(instruction.contains("retry with the corresponding `ovim` tool"));
+        assert!(instruction.contains("Respect denials"));
         assert!(instruction.contains("Never use Codex's built-in shell"));
     }
 
@@ -1830,7 +1881,10 @@ mod tests {
             while let Some(chunk) = stream_rx.recv().await {
                 match chunk {
                     StreamChunk::DynamicToolRequest { call, response } => {
-                        let _ = response.send(Ok("tool output".into()));
+                        let _ = response.send(Ok(super::super::chat_types::DynamicToolOutput {
+                            text: "tool output".into(),
+                            images: vec![],
+                        }));
                         events.push(format!("tool:{}", call.id));
                     }
                     StreamChunk::Content(text) => events.push(format!("content:{text}")),

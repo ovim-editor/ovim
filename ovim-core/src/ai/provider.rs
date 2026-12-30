@@ -54,16 +54,22 @@ pub async fn request_ai_edit(
             AiProviderKind::ClaudeCode => {
                 anyhow::bail!("Claude Code is an agent runtime; use AI chat")
             }
-            AiProviderKind::Codex => {
+            AiProviderKind::OpenAi if profile.uses_openai_responses() => {
                 let mut input = build_user_prompt(request);
                 if !extra_messages.is_empty() {
                     input.push_str("\n\nPrevious response and correction request:\n");
                     input.push_str(&serde_json::to_string(&extra_messages)?);
                 }
-                super::codex_inference::request_direct_text(profile, input, &current_system_prompt)
-                    .await?
+                super::openai_responses::request_text(
+                    &client,
+                    profile,
+                    &read_api_key(profile, registry)?,
+                    input,
+                    &current_system_prompt,
+                )
+                .await?
             }
-            AiProviderKind::CodexAppServer => {
+            AiProviderKind::Codex | AiProviderKind::CodexAppServer => {
                 let mut input = build_user_prompt(request);
                 if !extra_messages.is_empty() {
                     input.push_str("\n\nPrevious response and correction request:\n");
@@ -318,8 +324,7 @@ fn provider_headers(
 fn provider_label(provider: AiProviderKind) -> &'static str {
     match provider {
         AiProviderKind::ClaudeCode => "Claude Code",
-        AiProviderKind::Codex => "Codex inference",
-        AiProviderKind::CodexAppServer => "Codex app-server",
+        AiProviderKind::Codex | AiProviderKind::CodexAppServer => "Codex app-server",
         AiProviderKind::OpenAi => "OpenAI",
         AiProviderKind::Anthropic => "Anthropic",
         AiProviderKind::Ollama => "Ollama",
@@ -328,7 +333,9 @@ fn provider_label(provider: AiProviderKind) -> &'static str {
 
 /// Apply common optional params (temperature, max_tokens, tools) to a JSON body.
 fn apply_optional_params(body: &mut Value, profile: &AiProfileConfig, tools: Option<&[Value]>) {
-    if let Some(temp) = profile.temperature {
+    if profile.uses_claude_5_api() {
+        body["output_config"] = json!({ "effort": profile.resolve_reasoning_effort(None) });
+    } else if let Some(temp) = profile.temperature {
         match profile.provider {
             AiProviderKind::Ollama => {
                 body["options"] = json!({ "temperature": temp });
@@ -348,8 +355,7 @@ fn apply_optional_params(body: &mut Value, profile: &AiProfileConfig, tools: Opt
         };
         body[key] = json!(max_tokens);
     }
-    // Chat Completions requires a top-level effort, including explicit `none`
-    // for GPT-6 Sol/Luna tool calls. Reasoning modes reject sampling parameters.
+    // Chat Completions takes a top-level effort. Reasoning rejects sampling parameters.
     if profile.provider == AiProviderKind::OpenAi {
         if let Some(ref effort) = profile.reasoning_effort {
             body["reasoning_effort"] = json!(effort);
@@ -610,20 +616,31 @@ async fn stream_ai_chat_inner(
             anyhow::bail!("Claude Code requires the external agent runtime")
         }
         AiProviderKind::Codex | AiProviderKind::CodexAppServer => {
-            super::codex_inference::strategy_for(profile.provider)
-                .stream(super::codex_inference::CodexInferenceRequest {
-                    profile,
-                    messages,
-                    system_prompt,
-                    working_file_path,
-                    session_key,
-                    turn_context,
-                    tools,
-                    tx,
-                    durable_session: durable_codex_session,
-                    steer_rx: codex_steer_rx,
-                })
-                .await
+            super::codex_inference::stream(super::codex_inference::CodexInferenceRequest {
+                profile,
+                messages,
+                system_prompt,
+                working_file_path,
+                session_key,
+                turn_context,
+                tools,
+                tx,
+                durable_session: durable_codex_session,
+                steer_rx: codex_steer_rx,
+            })
+            .await
+        }
+        AiProviderKind::OpenAi if profile.uses_openai_responses() => {
+            super::openai_responses::stream(
+                &client,
+                profile,
+                &read_api_key(profile, registry)?,
+                messages,
+                system_prompt,
+                tools,
+                tx,
+            )
+            .await
         }
         AiProviderKind::OpenAi => {
             stream_openai_chat(
@@ -1231,14 +1248,17 @@ fn parse_openai_content(value: &Value) -> Result<String> {
 }
 
 fn parse_anthropic_content(value: &Value) -> Result<String> {
-    value
-        .get("content")
-        .and_then(Value::as_array)
-        .and_then(|items| items.first())
-        .and_then(|entry| entry.get("text"))
-        .and_then(Value::as_str)
-        .map(|s| s.to_string())
-        .ok_or_else(|| anyhow!("missing content[0].text in Anthropic response"))
+    let text = value["content"]
+        .as_array()
+        .context("missing Anthropic response content")?
+        .iter()
+        .filter(|block| block["type"] == "text")
+        .filter_map(|block| block["text"].as_str())
+        .collect::<String>();
+    if text.is_empty() {
+        anyhow::bail!("missing text in Anthropic response");
+    }
+    Ok(text)
 }
 
 fn parse_ollama_content(value: &Value) -> Result<String> {
@@ -1694,6 +1714,23 @@ mod tests {
             syntax_check: None,
             retry: RetryPolicy::default(),
         }
+    }
+
+    #[test]
+    fn claude_5_api_uses_output_config_and_skips_thinking_blocks() {
+        let mut profile = test_profile(AiProviderKind::Anthropic);
+        profile.model = "claude-sonnet-5-6".into();
+        profile.reasoning_effort = Some("high".into());
+        let mut body = json!({});
+        apply_optional_params(&mut body, &profile, None);
+        assert_eq!(body["output_config"]["effort"], "high");
+        assert!(body.get("temperature").is_none());
+        let response = json!({"content":[
+            {"type":"thinking","thinking":"..."},
+            {"type":"text","text":"first"},
+            {"type":"text","text":" second"}
+        ]});
+        assert_eq!(parse_anthropic_content(&response).unwrap(), "first second");
     }
 
     #[test]

@@ -382,7 +382,7 @@ async fn walkthrough_question_resumes_root_turn_and_remains_in_conversation() {
     };
     assert!(content.contains("> Walkthrough page 1 · first.rs:2"));
     assert!(content.contains("Why is k used here?"));
-    assert!(response_rx.await.unwrap().unwrap().contains("paused"));
+    assert!(response_rx.await.unwrap().unwrap().text.contains("paused"));
     assert!(editor.ai_chat_has_pending_code_explanation());
     assert!(editor.ai_code_explanation_answering());
     assert_eq!(

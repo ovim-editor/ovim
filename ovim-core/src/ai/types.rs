@@ -68,9 +68,9 @@ pub enum ToolApprovalMode {
 pub enum AiProviderKind {
     /// Official Claude Code runtime; Ovim only presents its events.
     ClaudeCode,
-    /// ChatGPT-subscription inference with Ovim owning the agent harness.
+    /// Local Codex CLI via its app-server protocol.
     Codex,
-    /// Legacy Codex app-server transport, including its built-in harness.
+    /// Explicit compatibility spelling for the same Codex harness.
     CodexAppServer,
     OpenAi,
     Anthropic,
@@ -78,6 +78,10 @@ pub enum AiProviderKind {
 }
 
 impl AiProviderKind {
+    pub fn uses_codex_app_server(self) -> bool {
+        matches!(self, Self::Codex | Self::CodexAppServer)
+    }
+
     pub fn owns_agent_loop(self) -> bool {
         self == Self::ClaudeCode
     }

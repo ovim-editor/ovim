@@ -68,7 +68,7 @@ pub struct PendingToolApproval {
     pub approval_root: PathBuf,
     /// Present for an app-server dynamic tool. Keeping this sender alive is
     /// what genuinely pauses Codex while the approval UI is visible.
-    pub dynamic_response: Option<tokio::sync::oneshot::Sender<Result<String, String>>>,
+    pub dynamic_response: Option<crate::ai::chat_types::DynamicToolSender>,
     pub dynamic_turn: Option<crate::agent_runtime::PendingTurnRef>,
 }
 
@@ -101,7 +101,7 @@ pub enum ToolExecutionContinuation {
     Dynamic {
         runtime_tool: crate::agent_runtime::PendingToolRef,
         runtime_turn: crate::agent_runtime::PendingTurnRef,
-        response: tokio::sync::oneshot::Sender<Result<String, String>>,
+        response: crate::ai::chat_types::DynamicToolSender,
     },
     /// A completed provider response whose local tool batch is being drained.
     Batch {

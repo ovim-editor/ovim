@@ -219,13 +219,11 @@ is in decides which side you jump from, and the cursor keeps its column.
 ## AI Chat and Editing
 
 Press `Space Space` in normal mode to open AI chat. Select text visually and
-press `Space Space` to open the same chat with that code attached. The built-in Codex profiles use your
-ChatGPT subscription.
-
-On first use, Ovim checks its credentials and opens a sign-in dialog. Press
-`Enter` to continue in your browser, or `Esc` to dismiss it. Ovim resumes the
-draft or selection after sign-in and refreshes its own credentials
-automatically; installing or signing in to Codex CLI is not required.
+press `Space Space` to open the same chat with that code attached. Choose a local
+harness or an API profile. For Claude Code, install Claude Code and Node.js,
+then use Claude Code's own sign-in. For Codex, install the Codex CLI and run
+`codex login` or complete the browser or device flow in Ovim. The installed CLI
+manages its own credentials. API profiles require a separate key and billing.
 
 See [AI Setup](ai.md) for profiles, tools, approval behavior, and alternative
 providers.

@@ -11,22 +11,22 @@ const profiles = [
         id: "codex_sol",
         label: "Sol",
         provider: "codex",
-        model: "gpt-6-sol",
+        model: "gpt-6.2-sol",
     },
     {
         id: "codex_terra",
         label: "Terra",
         provider: "codex",
-        model: "gpt-5.6-terra",
+        model: "gpt-6.1-terra",
     },
     ...[
         "default",
-        "claude-sonnet-5-5",
-        "claude-opus-5-5",
+        "claude-sonnet-5-6",
+        "claude-opus-5-6",
         "claude-haiku-4-5-20251001",
     ].map((model) => ({
         id: "claude_code",
-        label: "Claude Agent",
+        label: "Claude Code",
         provider: "claude_code",
         model,
     })),
@@ -86,15 +86,15 @@ it("selects provider, model, effort, and permissions through separate controls",
     fireEvent.change(screen.getByLabelText("AI provider"), {
         target: { value: "codex" },
     });
-    expect(onProfile).toHaveBeenCalledWith("codex_sol", "gpt-6-sol");
+    expect(onProfile).toHaveBeenCalledWith("codex_sol", "gpt-6.2-sol");
     expect((screen.getByLabelText("AI model") as HTMLSelectElement).value).toBe(
-        JSON.stringify(["codex_sol", "gpt-6-sol"]),
+        JSON.stringify(["codex_sol", "gpt-6.2-sol"]),
     );
 
     fireEvent.change(screen.getByLabelText("AI model"), {
-        target: { value: JSON.stringify(["codex_terra", "gpt-5.6-terra"]) },
+        target: { value: JSON.stringify(["codex_terra", "gpt-6.1-terra"]) },
     });
-    expect(onProfile).toHaveBeenLastCalledWith("codex_terra", "gpt-5.6-terra");
+    expect(onProfile).toHaveBeenLastCalledWith("codex_terra", "gpt-6.1-terra");
     fireEvent.change(screen.getByLabelText("Reasoning effort"), {
         target: { value: "low" },
     });

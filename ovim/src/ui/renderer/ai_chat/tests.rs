@@ -579,7 +579,7 @@ fn claude_model_picker_scrolls_and_maps_visible_mouse_targets() {
     let (area, _) = interactions
         .model_picker_options
         .iter()
-        .find(|(_, option)| option.model == "claude-fable-5-1")
+        .find(|(_, option)| option.model == "claude-fable-5-2")
         .unwrap();
     let event = ovim_core::MouseEvent {
         kind: ovim_core::MouseEventKind::Down(ovim_core::MouseButton::Left),
@@ -587,7 +587,7 @@ fn claude_model_picker_scrolls_and_maps_visible_mouse_targets() {
         row: area.y,
     };
     ovim_core::editor::handle_mouse_event(&mut editor, event).unwrap();
-    assert_eq!(editor.ai_chat_selected_model(), "claude-fable-5-1");
+    assert_eq!(editor.ai_chat_selected_model(), "claude-fable-5-2");
 }
 
 #[test]
@@ -675,7 +675,7 @@ fn claude_profile_renders_in_terminal_without_ovim_policy_controls() {
         .iter()
         .map(|cell| cell.symbol())
         .collect::<String>();
-    assert!(rendered.contains("Claude Agent"), "{rendered}");
+    assert!(rendered.contains("Claude Code"), "{rendered}");
     assert!(!rendered.contains("YOLO"), "{rendered}");
     assert!(!rendered.contains("COMPREHENSION"), "{rendered}");
     assert!(editor

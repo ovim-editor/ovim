@@ -16,14 +16,14 @@ for (const state of ["approval", "question"] as const) {
 Object.assign(mockSnapshot.aiChat, {
     profile: "claude_code", externalAgent: true, externalQuestion: ${state === "question"},
     profiles: [
-        {id: "claude_code", label: "Claude Agent", provider: "claude_code", model: "default"},
-        {id: "codex_sol", provider: "codex", model: "gpt-6-sol"}
+        {id: "claude_code", label: "Claude Code", provider: "claude_code", model: "default"},
+        {id: "codex_sol", provider: "codex", model: "gpt-6.2-sol"}
     ],
     reasoningEffort: "default", reasoningEfforts: ["default", "low", "medium", "high", "xhigh", "max"],
     activity: "waiting_tool_approval", waiting: true,
     input: "", inputCursor: 0, queuedInputs: [], pendingImages: [],
     approval: ${state === "approval" ? JSON.stringify("Claude Code: Bash\n\nRun project tests\n\nCommand:\ncd 'norsk 🦦' && npm test\n\nReason: Shell access needs approval\n\nApproval applies to this invocation only.") : "undefined"},
-    messages: [{id:"claude-message", role:"assistant", content:${JSON.stringify(state === "question" ? "Which language should the examples use?\n1. Norsk\n2. English\n\nType your answer below." : "I will verify the change with the project tests.")}, model:"Claude Agent", index:0, images:[], tools:[], selected:false}],
+    messages: [{id:"claude-message", role:"assistant", content:${JSON.stringify(state === "question" ? "Which language should the examples use?\n1. Norsk\n2. English\n\nType your answer below." : "I will verify the change with the project tests.")}, model:"Claude Code", index:0, images:[], tools:[], selected:false}],
     streaming: undefined, streamingThinking: undefined, thinkingLive: false,
     codeExplanation: undefined, setup: undefined
 });`,
@@ -131,8 +131,8 @@ test("Claude model presets are selectable in a narrow chat window", async ({
                 (await response.text()) +
                 `
 Object.assign(mockSnapshot.aiChat, {
-    profile:"claude_code", model:"claude-fable-5-1", externalAgent:true, externalQuestion:false,
-    profiles:["default","claude-sonnet-5-5","claude-opus-5-5","claude-fable-5-1","claude-haiku-5-5"].map(model => ({id:"claude_code",label:"Claude Agent",provider:"claude_code",model})),
+    profile:"claude_code", model:"claude-fable-5-2", externalAgent:true, externalQuestion:false,
+    profiles:["default","claude-sonnet-5-6","claude-opus-5-6","claude-fable-5-2","claude-haiku-5-5"].map(model => ({id:"claude_code",label:"Claude Code",provider:"claude_code",model})),
     activity:"idle", waiting:false, approval:undefined, codeExplanation:undefined,
     reasoningEffort:"medium", reasoningEffortSelection:"default", reasoningEffortDefault:"medium",
     reasoningEfforts:["default","low","medium","high","xhigh","max"]
@@ -146,13 +146,13 @@ Object.assign(mockSnapshot.aiChat, {
     const model = page.getByLabel("AI model");
     await expect(model.getByRole("option")).toHaveCount(5);
     await expect(model).toHaveValue(
-        JSON.stringify(["claude_code", "claude-fable-5-1"]),
+        JSON.stringify(["claude_code", "claude-fable-5-2"]),
     );
     for (const model of [
         "default",
-        "claude-sonnet-5-5",
-        "claude-opus-5-5",
-        "claude-fable-5-1",
+        "claude-sonnet-5-6",
+        "claude-opus-5-6",
+        "claude-fable-5-2",
         "claude-haiku-5-5",
     ])
         await expect(

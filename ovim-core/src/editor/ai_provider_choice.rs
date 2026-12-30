@@ -54,9 +54,9 @@ impl Editor {
         let mut options = Vec::new();
         if let Some(profile) = self.first_profile_with(AiProviderKind::ClaudeCode, "claude_code") {
             let detail = if on_path("node") && on_path("claude") {
-                "Claude Code with your Claude subscription. Uses your existing Claude Code login."
+                "Uses the Claude Agent SDK and your installed Claude Code login."
             } else {
-                "Claude Code with your Claude subscription. Needs Node.js and Claude Code; sign in once with: claude auth login"
+                "Uses the Claude Agent SDK. Install Node.js and Claude Code, then run `claude auth login`."
             };
             options.push(ProviderChoiceOption {
                 profile: Some(profile),
@@ -73,19 +73,10 @@ impl Editor {
             .cloned()
             .unwrap_or_else(|| "codex_sol".into());
         if let Some(profile) = self.first_profile_with(AiProviderKind::Codex, &codex_default) {
-            let signed_in = matches!(
-                crate::ai::codex_auth::credential_readiness(),
-                crate::ai::codex_auth::CredentialReadiness::Ready
-            );
             options.push(ProviderChoiceOption {
                 profile: Some(profile),
                 label: "Codex".into(),
-                detail: if signed_in {
-                    "OpenAI models with your ChatGPT plan, in Ovim's own agent harness. Signed in."
-                } else {
-                    "OpenAI models with your ChatGPT plan, in Ovim's own agent harness. Sign in once with your ChatGPT account."
-                }
-                .into(),
+                detail: "Runs your installed Codex CLI. Codex manages sign-in and uses its configured account.".into(),
             });
         }
         options.push(ProviderChoiceOption {

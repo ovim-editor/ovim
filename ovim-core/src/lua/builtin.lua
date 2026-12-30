@@ -129,13 +129,45 @@ vim.ai.context_policies = {
 -- 4. PROFILES & CONTEXTS
 -- ================================================================
 
+local function openai_profile(provider, model, effort, options)
+    options = options or {}
+    return {
+        scope = "project",
+        scope_network = options.network,
+        provider = provider,
+        model = model,
+        api_key = provider == "openai" and "openai" or nil,
+        reasoning_effort = effort,
+        max_tokens = provider == "openai" and 16384 or nil,
+        edit_format = "codeblock",
+        chat_edit_format = "apply_patch",
+        context = options.context or vim.ai.context_policies.hybrid,
+        syntax_check = true,
+        retry = { max = 1 },
+    }
+end
+
+local function anthropic_profile(model)
+    return {
+        scope = "project",
+        provider = "anthropic",
+        model = model,
+        api_key = "anthropic",
+        max_tokens = 16384,
+        edit_format = "codeblock",
+        chat_edit_format = "str_replace",
+        context = vim.ai.context_policies.hybrid,
+        syntax_check = true,
+        retry = { max = 1 },
+    }
+end
+
 vim.ai.setup({
     default_profile = "codex_terra",
 
     contexts = {
         selection = "codex_terra",
-        -- Claude Code uses the user's Claude subscription with no Ovim-side
-        -- setup. First chat open still asks (see ai_provider_choice.rs).
+        -- First chat open still asks which local harness or API to use.
         chat = "claude_code",
         query = "codex_terra",
     },
@@ -145,59 +177,11 @@ vim.ai.setup({
             provider = "claude_code",
             model = "default", -- Use Claude Code's configured model.
         },
-        codex_astra = {
-            scope = "project",
-            scope_network = true,
-            provider = "codex",
-            model = "gpt-6-astra",
-            max_tokens = 4096,
-            edit_format = "codeblock",
-            chat_edit_format = "apply_patch",
-            context = vim.ai.context_policies.hybrid,
-            syntax_check = true,
-            retry = { max = 1 },
-            reasoning_effort = "medium",
-        },
-
-        codex_sol = {
-            scope = "project",
-            scope_network = true,
-            provider = "codex",
-            model = "gpt-6.1-sol",
-            max_tokens = 4096,
-            edit_format = "codeblock",
-            chat_edit_format = "apply_patch",
-            context = vim.ai.context_policies.hybrid,
-            syntax_check = true,
-            retry = { max = 1 },
-            reasoning_effort = "medium",
-        },
-
-        codex_luna = {
-            scope = "project",
-            provider = "codex",
-            model = "gpt-6-luna",
-            max_tokens = 4096,
-            edit_format = "codeblock",
-            chat_edit_format = "apply_patch",
-            context = vim.ai.context_policies.hybrid,
-            syntax_check = true,
-            retry = { max = 1 },
-            reasoning_effort = "max",
-        },
-
-        codex_terra = {
-            scope = "project",
-            provider = "codex",
-            model = "gpt-5.6-terra",
-            max_tokens = 4096,
-            edit_format = "codeblock",
-            chat_edit_format = "apply_patch",
-            context = vim.ai.context_policies.hybrid,
-            syntax_check = true,
-            retry = { max = 1 },
-            reasoning_effort = "low",
-        },
+        codex_astra = openai_profile("codex", "gpt-6.3-astra", "medium", { network = true }),
+        codex_astra_6_2 = openai_profile("codex", "gpt-6.2-astra", "low", { network = true }),
+        codex_sol = openai_profile("codex", "gpt-6.2-sol", "low", { network = true }),
+        codex_luna = openai_profile("codex", "gpt-6-luna", "max"),
+        codex_terra = openai_profile("codex", "gpt-6.1-terra", "low"),
 
         ["local"] = {
             scope = "project",
@@ -214,81 +198,18 @@ Return ONLY the replacement code in a ```code block.
 No explanation. No placeholders. Complete code only.]],
         },
 
-        openai_fast = {
-            scope = "project",
-            provider = "openai",
-            model = "gpt-6-luna",
-            api_key = "openai",
-            reasoning_effort = "none", -- Required for Chat Completions tool calls.
-            temperature = 0.2,
-            max_tokens = 2048,
-            edit_format = "codeblock",
-            chat_edit_format = "apply_patch",
+        openai_fast = openai_profile("openai", "gpt-6-luna", "none", {
             context = vim.ai.context_policies.fast,
-            syntax_check = true,
-            retry = { max = 1 },
-        },
+        }),
+        openai_terra = openai_profile("openai", "gpt-6.1-terra", "low"),
+        openai = openai_profile("openai", "gpt-6.2-sol", "medium"),
+        openai_astra_6_2 = openai_profile("openai", "gpt-6.2-astra", "medium"),
+        openai_frontier = openai_profile("openai", "gpt-6.3-astra", "medium"),
 
-        openai = {
-            scope = "project",
-            provider = "openai",
-            model = "gpt-6-sol",
-            api_key = "openai",
-            reasoning_effort = "none", -- Required for Chat Completions tool calls.
-            temperature = 0.2,
-            max_tokens = 4096,
-            edit_format = "codeblock",
-            chat_edit_format = "apply_patch",
-            context = vim.ai.context_policies.hybrid,
-            syntax_check = true,
-            retry = { max = 1 },
-        },
-
-        openai_frontier = {
-            scope = "project",
-            provider = "openai",
-            -- GPT-6 Astra tool calls require a Responses API adapter.
-            model = "gpt-5.2",
-            api_key = "openai",
-            temperature = 0.2,
-            max_tokens = 4096,
-            edit_format = "codeblock",
-            chat_edit_format = "apply_patch",
-            context = vim.ai.context_policies.hybrid,
-            syntax_check = true,
-            retry = { max = 1 },
-            reasoning_effort = "none",
-        },
-
-        anthropic = {
-            scope = "project",
-            provider = "anthropic",
-            model = "claude-sonnet-5-5",
-            api_key = "anthropic",
-            -- Thinking tokens count against max_tokens; 4096 cut replies and
-            -- tool calls short.
-            max_tokens = 16384,
-            edit_format = "codeblock",
-            chat_edit_format = "str_replace",
-            context = vim.ai.context_policies.hybrid,
-            syntax_check = true,
-            retry = { max = 1 },
-        },
-
-        anthropic_frontier = {
-            scope = "project",
-            provider = "anthropic",
-            model = "claude-opus-5-5",
-            api_key = "anthropic",
-            -- Thinking tokens count against max_tokens; 4096 cut replies and
-            -- tool calls short.
-            max_tokens = 16384,
-            edit_format = "codeblock",
-            chat_edit_format = "str_replace",
-            context = vim.ai.context_policies.hybrid,
-            syntax_check = true,
-            retry = { max = 1 },
-        },
+        anthropic = anthropic_profile("claude-sonnet-5-6"),
+        anthropic_frontier = anthropic_profile("claude-opus-5-6"),
+        anthropic_fable = anthropic_profile("claude-fable-5-2"),
+        anthropic_fast = anthropic_profile("claude-haiku-5-5"),
     },
 })
 

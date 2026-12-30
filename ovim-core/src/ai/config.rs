@@ -112,6 +112,15 @@ impl AiProfileConfig {
         Ok(())
     }
 
+    pub(crate) fn uses_openai_responses(&self) -> bool {
+        self.provider == AiProviderKind::OpenAi && self.model.starts_with("gpt-6")
+    }
+
+    pub(crate) fn uses_claude_5_api(&self) -> bool {
+        self.provider == AiProviderKind::Anthropic
+            && model_reasoning_efforts(self.provider, &self.model).is_some()
+    }
+
     /// One precedence rule for runtime requests and both interfaces. Models
     /// without effort support must not inherit a stale override or profile value.
     pub fn resolve_reasoning_effort<'a>(&'a self, selection: Option<&'a str>) -> Option<&'a str> {
@@ -120,17 +129,29 @@ impl AiProfileConfig {
         {
             return None;
         }
-        selection.or(self.reasoning_effort.as_deref()).or_else(|| {
-            (self.provider == AiProviderKind::ClaudeCode)
-                .then(|| super::claude_code::default_effort(&self.model))
-                .flatten()
-        })
+        let configured = selection.or(self.reasoning_effort.as_deref());
+        if let Some((levels, default)) = model_reasoning_efforts(self.provider, &self.model) {
+            return Some(
+                configured
+                    .filter(|level| *level != "default" && levels.contains(level))
+                    .unwrap_or(default),
+            );
+        }
+        if self.provider == AiProviderKind::ClaudeCode {
+            return configured
+                .filter(|level| {
+                    *level != "default"
+                        && super::claude_code::reasoning_efforts(&self.model).contains(level)
+                })
+                .or_else(|| super::claude_code::default_effort(&self.model));
+        }
+        configured
     }
 
     /// Presentation is separate from the stable configuration key.
     pub fn display_name(&self) -> &str {
         if self.provider == AiProviderKind::ClaudeCode && self.name == "claude_code" {
-            "Claude Agent"
+            "Claude Code"
         } else {
             &self.name
         }
@@ -488,13 +509,63 @@ fn parse_tool_approval_mode(s: &str) -> ToolApprovalMode {
     }
 }
 
+/// Picker choices include the UI-only "default" option. Codex levels come
+/// from `model/list` and API levels follow the public model references.
+pub(crate) fn model_reasoning_efforts(
+    provider: AiProviderKind,
+    model: &str,
+) -> Option<(&'static [&'static str], &'static str)> {
+    const STANDARD: &[&str] = &["default", "low", "medium", "high", "xhigh", "max"];
+    const STANDARD_WITH_NONE: &[&str] =
+        &["default", "none", "low", "medium", "high", "xhigh", "max"];
+    const DELEGATING: &[&str] = &["default", "low", "medium", "high", "xhigh", "max", "ultra"];
+    const LONG_RUNNING: &[&str] = &[
+        "default",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra",
+        "persistent",
+    ];
+
+    let (efforts, default) = match provider {
+        AiProviderKind::Codex | AiProviderKind::CodexAppServer => match model {
+            "gpt-6.3-astra" => (LONG_RUNNING, "medium"),
+            "gpt-6.2-astra" | "gpt-6.2-sol" | "gpt-6.1-terra" | "gpt-6.1-sol" => {
+                (DELEGATING, "low")
+            }
+            "gpt-6-astra" | "gpt-6-sol" => (DELEGATING, "medium"),
+            "gpt-6-luna" | "gpt-5.6-luna" | "gpt-5.6-terra" => (STANDARD, "medium"),
+            "gpt-5.6-sol" => (STANDARD, "high"),
+            _ => return None,
+        },
+        AiProviderKind::OpenAi => match model {
+            "gpt-6.1-terra" | "gpt-6-sol" | "gpt-6-luna" => (STANDARD_WITH_NONE, "medium"),
+            "gpt-6.3-astra" | "gpt-6.2-astra" | "gpt-6.2-sol" | "gpt-6-astra" | "gpt-6.1-sol" => {
+                (STANDARD, "medium")
+            }
+            _ => return None,
+        },
+        AiProviderKind::Anthropic => match model {
+            "claude-fable-5-2" => (STANDARD, "high"),
+            "claude-opus-5-6" | "claude-sonnet-5-6" | "claude-haiku-5-5" => (STANDARD, "medium"),
+            _ => return None,
+        },
+        _ => return None,
+    };
+
+    Some((efforts, default))
+}
+
 /// Infer provider from model name prefix.
 pub fn infer_provider(model: &str) -> AiProviderKind {
     infer_provider_with_openai_key(model, false)
 }
 
 /// Like [`infer_provider`], for a profile that names no provider. Codex-family
-/// model names mean the Codex device login unless the profile has an OpenAI API
+/// model names mean the Codex CLI unless the profile has an OpenAI API
 /// key (configured on the profile or present in the environment): configs
 /// written before the Codex route existed relied on that key, and silently
 /// switching them to a different login would be worse than keeping the API.
@@ -502,7 +573,14 @@ pub fn infer_provider_with_openai_key(model: &str, openai_key_configured: bool) 
     let m = model.to_lowercase();
     if matches!(
         m.as_str(),
-        "gpt-6-astra" | "gpt-6-sol" | "gpt-6.1-sol" | "gpt-6-luna"
+        "gpt-6.3-astra"
+            | "gpt-6.2-astra"
+            | "gpt-6.2-sol"
+            | "gpt-6.1-terra"
+            | "gpt-6.1-sol"
+            | "gpt-6-astra"
+            | "gpt-6-sol"
+            | "gpt-6-luna"
     ) || m.starts_with("gpt-5.6-")
         || m.contains("codex")
     {
@@ -660,8 +738,17 @@ mod tests {
     }
 
     #[test]
-    fn an_openai_key_keeps_older_configs_on_the_api_instead_of_codex_login() {
-        for model in ["gpt-6-sol", "gpt-6-luna", "gpt-6.1-sol", "gpt-5.6-terra"] {
+    fn inferred_codex_routes_respect_openai_api_keys() {
+        for model in [
+            "GPT-6.3-ASTRA",
+            "gpt-6.2-astra",
+            "gpt-6.2-sol",
+            "gpt-6.1-terra",
+            "gpt-6-sol",
+            "gpt-6-luna",
+            "gpt-6.1-sol",
+            "gpt-5.6-terra",
+        ] {
             assert_eq!(
                 infer_provider_with_openai_key(model, false),
                 AiProviderKind::Codex,

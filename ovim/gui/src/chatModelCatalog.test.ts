@@ -11,25 +11,25 @@ describe("chat model catalog", () => {
             id: "codex_sol",
             label: "Sol",
             provider: "codex",
-            model: "gpt-6-sol",
+            model: "gpt-6.2-sol",
         },
         {
             id: "codex_terra",
             label: "Terra",
             provider: "codex",
-            model: "gpt-5.6-terra",
+            model: "gpt-6.1-terra",
         },
         {
             id: "claude_code",
-            label: "Claude Agent",
+            label: "Claude Code",
             provider: "claude_code",
             model: "default",
         },
         {
             id: "claude_code",
-            label: "Claude Agent",
+            label: "Claude Code",
             provider: "claude_code",
-            model: "claude-opus-5-5",
+            model: "claude-opus-5-6",
         },
     ]);
 
@@ -39,8 +39,8 @@ describe("chat model catalog", () => {
             { id: "claude_code", label: "Claude Code" },
         ]);
         expect(providers[0].models).toMatchObject([
-            { profileId: "codex_sol", model: "gpt-6-sol" },
-            { profileId: "codex_terra", model: "gpt-5.6-terra" },
+            { profileId: "codex_sol", model: "gpt-6.2-sol" },
+            { profileId: "codex_terra", model: "gpt-6.1-terra" },
         ]);
     });
 
@@ -48,11 +48,11 @@ describe("chat model catalog", () => {
         const selected = findChatModelChoice(
             providers,
             "codex_terra",
-            "gpt-5.6-terra",
+            "gpt-6.1-terra",
         )!;
         expect(selected.profileId).toBe("codex_terra");
         expect(chatModelOptionLabel(selected, providers[0].models)).toBe(
-            "gpt-5.6-terra — Terra",
+            "gpt-6.1-terra — Terra",
         );
     });
 });

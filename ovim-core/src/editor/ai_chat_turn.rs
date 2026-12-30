@@ -474,23 +474,7 @@ impl Editor {
                             continue;
                         }
                     };
-                    if let Err(error) = self.ai_runtime_finish_tool(turn, &tool, &result) {
-                        let message = format!("failed to record tool result: {error}");
-                        let _ = response.send(Err(message.clone()));
-                        self.ai_runtime_fail_turn(message);
-                        self.clear_streaming_state();
-                        return true;
-                    }
-                    self.record_tool_event_summary(&call, &result);
-                    let result_content = self.format_tool_result_with_target(&call, &result);
-                    if let Some(conv) = self.conversation_mut() {
-                        conv.append_tool_result(call.id.clone(), result_content);
-                    }
-                    let wire_result = match &result {
-                        crate::ai::tools::ToolResult::Success(text) => Ok(text.clone()),
-                        crate::ai::tools::ToolResult::Error(text) => Err(text.clone()),
-                    };
-                    let _ = response.send(wire_result);
+                    self.finish_dynamic_tool(turn, &tool, &call, response, result);
                     changed = true;
                 }
                 StreamChunk::SteerAccepted { id, content } => {
@@ -737,7 +721,7 @@ impl Editor {
         turn: crate::agent_runtime::PendingTurnRef,
         tool: crate::agent_runtime::PendingToolRef,
         call: ToolCallInfo,
-        response: tokio::sync::oneshot::Sender<Result<String, String>>,
+        response: crate::ai::chat_types::DynamicToolSender,
         approved_once_root: Option<std::path::PathBuf>,
         tool_already_started: bool,
     ) {
@@ -1391,7 +1375,7 @@ impl Editor {
         turn: &crate::agent_runtime::PendingTurnRef,
         tool: &crate::agent_runtime::PendingToolRef,
         call: &ToolCallInfo,
-        response: tokio::sync::oneshot::Sender<Result<String, String>>,
+        response: crate::ai::chat_types::DynamicToolSender,
         result: crate::ai::tools::ToolResult,
     ) {
         if let Err(error) = self.ai_runtime_finish_tool(turn, tool, &result) {
@@ -1402,11 +1386,14 @@ impl Editor {
         }
         self.record_tool_event_summary(call, &result);
         let result_content = self.format_tool_result_with_target(call, &result);
+        let images = self.take_tool_result_images(&call.id);
         if let Some(conv) = self.conversation_mut() {
-            conv.append_tool_result(call.id.clone(), result_content);
+            conv.append_tool_result_with_images(call.id.clone(), result_content, images.clone());
         }
         let wire = match result {
-            crate::ai::tools::ToolResult::Success(text) => Ok(text),
+            crate::ai::tools::ToolResult::Success(text) => {
+                Ok(crate::ai::chat_types::DynamicToolOutput { text, images })
+            }
             crate::ai::tools::ToolResult::Error(text) => Err(text),
         };
         let _ = response.send(wire);
@@ -1417,7 +1404,7 @@ impl Editor {
         turn: crate::agent_runtime::PendingTurnRef,
         tool: crate::agent_runtime::PendingToolRef,
         call: ToolCallInfo,
-        response: tokio::sync::oneshot::Sender<Result<String, String>>,
+        response: crate::ai::chat_types::DynamicToolSender,
         reason: String,
     ) {
         let root = self
@@ -1443,7 +1430,7 @@ impl Editor {
         turn: crate::agent_runtime::PendingTurnRef,
         tool: crate::agent_runtime::PendingToolRef,
         call: ToolCallInfo,
-        response: tokio::sync::oneshot::Sender<Result<String, String>>,
+        response: crate::ai::chat_types::DynamicToolSender,
         request: super::ai_chat_tools::ToolApprovalRequest,
         runtime_tool_started: bool,
     ) {

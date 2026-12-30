@@ -325,12 +325,12 @@ async fn claude_profile_projects_the_external_runtime_to_gui() {
     assert!(chat
         .profiles
         .iter()
-        .any(|option| option.id == "claude_code" && option.model == "claude-fable-5-1"));
+        .any(|option| option.id == "claude_code" && option.model == "claude-fable-5-2"));
     let (reply, response) = oneshot::channel();
     handle_request(
         GuiRequest::SelectAiProfile {
             profile: "claude_code".into(),
-            model: Some("claude-fable-5-1".into()),
+            model: Some("claude-fable-5-2".into()),
             reply,
         },
         &mut editor,
@@ -342,7 +342,7 @@ async fn claude_profile_projects_the_external_runtime_to_gui() {
     response.await.unwrap().unwrap();
     assert_eq!(
         snapshot(&editor, 2).ai_chat.unwrap().model,
-        "claude-fable-5-1"
+        "claude-fable-5-2"
     );
     assert_eq!(
         editor.ai_state.config.profiles["claude_code"].model,

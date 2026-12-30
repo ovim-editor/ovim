@@ -922,7 +922,7 @@ pub fn render_provider_choice_dialog(frame: &mut Frame, editor: &Editor) {
     render_modal_dialog(frame, " How should AI chat run? ", &lines);
 }
 
-/// Contextual ChatGPT sign-in for Ovim-owned direct Codex inference.
+/// Contextual ChatGPT sign-in managed by the installed Codex CLI.
 pub fn render_codex_auth_dialog(frame: &mut Frame, editor: &Editor) {
     use ovim_core::editor::CodexAuthDialogPhase;
 
@@ -935,11 +935,11 @@ pub fn render_codex_auth_dialog(frame: &mut Frame, editor: &Editor) {
             frame,
             " Sign in to Codex ",
             &[
-                ("Use your ChatGPT plan for Codex inference inside Ovim.", 't'),
                 (
-                    "Ovim keeps its own secure login and does not share refresh tokens with the Codex CLI.",
-                    's',
+                    "Use your ChatGPT plan for Codex inference inside Ovim.",
+                    't',
                 ),
+                ("The installed Codex CLI manages this sign-in.", 's'),
                 (detail.as_str(), 's'),
                 (" ", 's'),
                 (
@@ -948,13 +948,21 @@ pub fn render_codex_auth_dialog(frame: &mut Frame, editor: &Editor) {
                 ),
             ],
         ),
-        CodexAuthDialogPhase::Refreshing => render_modal_dialog(
+        CodexAuthDialogPhase::CheckingAccount => render_modal_dialog(
             frame,
-            " Refreshing Codex Sign-in ",
+            " Checking Codex Sign-in ",
             &[
-                ("Refreshing Ovim's Codex credentials…", 't'),
+                ("Checking sign-in with the installed Codex CLI…", 't'),
                 ("Your draft and selection are preserved.", 's'),
                 (" ", 's'),
+                ("Esc: cancel", 'a'),
+            ],
+        ),
+        CodexAuthDialogPhase::StartingBrowser => render_modal_dialog(
+            frame,
+            " Starting Codex Sign-in ",
+            &[
+                ("Waiting for Codex to open the browser…", 't'),
                 ("Esc: cancel", 'a'),
             ],
         ),
@@ -977,7 +985,7 @@ pub fn render_codex_auth_dialog(frame: &mut Frame, editor: &Editor) {
                 &[
                     ("1. Open this URL in any browser:", 't'),
                     (url.as_str(), 's'),
-                    ("2. Enter this one-time code (expires in 15 minutes):", 't'),
+                    ("2. Enter this one-time code:", 't'),
                     (code.as_str(), 'a'),
                     (
                         "Continue only if you started this login in Ovim. If someone else gave you this code, cancel.",
@@ -2116,11 +2124,11 @@ mod tests {
                     &[
                         ("Use your ChatGPT plan for Codex inference inside Ovim.", 't'),
                         (
-                            "Ovim keeps its own secure login and does not share refresh tokens with the Codex CLI.",
+                            "The installed Codex CLI manages this sign-in.",
                             's',
                         ),
                         (
-                            "Ovim's legacy Codex credentials cannot be reused safely; sign in to Ovim once",
+                            "If you signed in through an older version of Ovim, sign in again through Codex.",
                             's',
                         ),
                         (" ", 's'),

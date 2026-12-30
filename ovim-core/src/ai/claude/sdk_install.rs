@@ -8,7 +8,7 @@ use std::process::Stdio;
 
 const PACKAGE: &str = "@anthropic-ai/claude-agent-sdk";
 /// SHA-256 of the pinned version's `sdk.mjs`, the module the runtime is tested against.
-const SDK_SHA256: &str = "d768bb75542ea853a66c570bd82b010a7b843f4949ab3ebb20e9d1f2a27af881";
+const SDK_SHA256: &str = "2ae20325f105ad00ddf77c17b51af57fcdcff5ebac2f736945bdc94173d90896";
 
 fn module_path(prefix: &Path) -> PathBuf {
     prefix.join("node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs")

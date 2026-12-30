@@ -142,11 +142,9 @@ impl ProfileAgentProvider {
                 "configured profile no longer matches the resolved child route",
             ));
         }
-        if !profile.provider.supports_ovim_tools()
-            || profile.provider == AiProviderKind::CodexAppServer
-        {
+        if !profile.provider.supports_ovim_tools() || profile.provider.uses_codex_app_server() {
             return Err(AgentProviderError::new(
-                "Codex app-server is not supported for Ovim child sessions: its provider-owned harness and editor-coupled dynamic-tool session cannot prove snapshot-only authority or independent resumability; use the direct Codex provider",
+                "Provider-owned agent sessions cannot enforce snapshot-only child access. Choose a compatible API profile.",
             ));
         }
 
@@ -1391,7 +1389,6 @@ mod tests {
             AiProviderKind::OpenAi,
             AiProviderKind::Anthropic,
             AiProviderKind::Ollama,
-            AiProviderKind::Codex,
         ] {
             let transport = Arc::new(ScriptedTransport::new([RoundScript {
                 chunks: vec![
@@ -1690,20 +1687,17 @@ mod tests {
         assert!(error.detail.contains("unsafe scoped tool"));
         assert!(transport.requests().is_empty());
 
-        let app_server = provider(
-            AiProviderKind::CodexAppServer,
-            Arc::new(ScriptedTransport::default()),
-        );
-        let error = match app_server
-            .start(start_request(
-                AiProviderKind::CodexAppServer,
-                vec![scoped_read_tool()],
-            ))
-            .await
-        {
-            Ok(_) => panic!("app-server child unexpectedly started"),
-            Err(error) => error,
-        };
-        assert!(error.detail.contains("editor-coupled dynamic-tool session"));
+        for kind in [AiProviderKind::Codex, AiProviderKind::CodexAppServer] {
+            let app_server = provider(kind, transport.clone());
+            let error = match app_server
+                .start(start_request(kind, vec![scoped_read_tool()]))
+                .await
+            {
+                Ok(_) => panic!("app-server child unexpectedly started"),
+                Err(error) => error,
+            };
+            assert!(error.detail.contains("snapshot-only"));
+            assert!(transport.requests().is_empty());
+        }
     }
 }

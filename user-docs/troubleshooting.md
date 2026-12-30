@@ -39,32 +39,25 @@ Common causes:
 
 ## Codex sign-in or repeated 401 errors
 
-Ovim signs in to ChatGPT independently from Codex CLI. Open AI chat with
-`Space Space`, then press `Enter` in the Ovim sign-in dialog and complete the
-browser flow. A visual selection attached with `Space Space` uses the same chat
-and sign-in flow.
+Check that the current Codex CLI is on Ovim's PATH with `codex --version`.
+Run `codex login status` in the same environment. If needed, run `codex login`
+or choose a Codex profile in Ovim and follow the sign-in prompt.
 
 In an SSH session, `Enter` uses device-code sign-in instead: open the URL shown
 by Ovim on your local computer and enter the one-time code. The remote machine
-does not need a browser and you do not need to forward Ovim's localhost OAuth
+does not need a browser and you do not need to forward the Codex localhost OAuth
 port. Press `D` to select this flow explicitly, or `B` to use the localhost
 browser callback when you have already arranged access to it. If an
 organization disables device-code authorization, Ovim reports that policy and
 keeps browser sign-in available.
 
-Ovim refreshes expiring credentials automatically and retries one inference
-request after an unexpected `401 Unauthorized`. If the refresh token is
-rejected, the dialog asks you to sign in again while preserving the current
-draft or unchanged selection.
+To switch accounts, finish active turns, close Ovim, then run `codex logout`
+and `codex login`. This also changes the account used by the CLI. Ovim 1.23
+ignores the old `ovim/codex-auth.json` file. Keep that file private and
+do not copy tokens into either application.
 
-To force an account change or replace damaged credentials, close Ovim, remove
-`ovim/codex-auth.json` from the platform config directory, and reopen AI chat:
-
-- macOS: `~/Library/Application Support/ovim/codex-auth.json`
-- Linux: `~/.config/ovim/codex-auth.json`
-
-Do not copy `~/.codex/auth.json` into Ovim. Sharing rotating refresh tokens with
-Codex CLI can make either application lose authentication periodically.
+If a model is unavailable, update the CLI and check the models enabled for
+your account. API profiles use their own credentials and billing.
 
 ## Logs & debug mode
 

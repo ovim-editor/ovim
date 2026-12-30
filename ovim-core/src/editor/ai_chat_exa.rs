@@ -1,14 +1,12 @@
-use crate::ai::AiProviderKind;
-
 use super::ai_chat_state::ExaSetupDialog;
 use super::Editor;
 
 impl Editor {
-    pub(crate) fn ai_chat_uses_direct_codex(&self) -> bool {
+    pub(crate) fn ai_chat_uses_codex(&self) -> bool {
         self.ai_state
             .config
             .resolve_profile(&self.ai_chat_effective_profile())
-            .is_some_and(|profile| profile.provider == AiProviderKind::Codex)
+            .is_some_and(|profile| profile.provider.uses_codex_app_server())
     }
 
     pub(crate) fn open_exa_setup_dialog(&mut self, error: Option<String>) {

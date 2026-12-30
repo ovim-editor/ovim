@@ -3,8 +3,17 @@ use crate::ai::chat_types::{ChatFocus, ChatMessage};
 use super::ai_chat_state::{AiChatState, ChatModelPickerSection};
 use super::Editor;
 
-pub const AI_CHAT_REASONING_EFFORTS: &[&str] =
-    &["default", "none", "low", "medium", "high", "xhigh", "max"];
+pub const AI_CHAT_REASONING_EFFORTS: &[&str] = &[
+    "default",
+    "none",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra",
+    "persistent",
+];
 
 impl Editor {
     /// Get a reference to the active chat state.
@@ -52,25 +61,27 @@ impl Editor {
 
     /// Picker value, kept separate from the effective profile-derived effort.
     pub fn ai_chat_reasoning_effort_selection(&self) -> String {
-        if self.ai_chat_reasoning_efforts() == ["default"] {
-            return "default".into();
-        }
+        let levels = self.ai_chat_reasoning_efforts();
         self.ai_state
             .chat
             .as_ref()
             .and_then(|chat| chat.reasoning_effort_override.clone())
+            .filter(|level| levels.contains(&level.as_str()))
             .unwrap_or_else(|| "default".into())
     }
 
     pub fn ai_chat_reasoning_efforts(&self) -> &'static [&'static str] {
-        if self.ai_chat_uses_external_agent() {
-            if !crate::ai::claude_code::supports_effort(self.ai_chat_selected_model()) {
-                return &["default"];
+        if let Some(profile) = self.ai_chat_resolved_profile() {
+            if profile.provider == crate::ai::AiProviderKind::ClaudeCode {
+                return crate::ai::claude_code::reasoning_efforts(&profile.model);
             }
-            &["default", "low", "medium", "high", "xhigh", "max"]
-        } else {
-            AI_CHAT_REASONING_EFFORTS
+            if let Some((levels, _)) =
+                crate::ai::model_reasoning_efforts(profile.provider, &profile.model)
+            {
+                return levels;
+            }
         }
+        &["default", "none", "low", "medium", "high", "xhigh", "max"]
     }
 
     pub fn set_ai_chat_reasoning_effort(&mut self, effort: &str) -> bool {

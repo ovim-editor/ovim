@@ -480,9 +480,9 @@ mod model_selection_tests {
             models,
             [
                 "default",
-                "claude-sonnet-5-5",
-                "claude-opus-5-5",
-                "claude-fable-5-1",
+                "claude-sonnet-5-6",
+                "claude-opus-5-6",
+                "claude-fable-5-2",
                 "claude-haiku-5-5"
             ]
         );
@@ -542,10 +542,10 @@ mod model_selection_tests {
     fn model_effort_defaults_respect_overrides_and_haiku_capabilities() {
         let mut editor = editor();
         for (model, expected) in [
-            ("claude-fable-5-1", "medium"),
+            ("claude-fable-5-2", "medium"),
             ("fable[1m]", "medium"),
-            ("claude-opus-5-5", "medium"),
-            ("claude-sonnet-5-5", "high"),
+            ("claude-opus-5-6", "medium"),
+            ("claude-sonnet-5-6", "medium"),
             ("claude-haiku-5-5", "medium"),
             ("haiku", "medium"),
             // Haiku 4.5 predates effort; it stays known so saved selections of
@@ -568,7 +568,7 @@ mod model_selection_tests {
                 expected
             );
         }
-        assert!(editor.ai_select_chat_model("claude_code", "claude-fable-5-1"));
+        assert!(editor.ai_select_chat_model("claude_code", "claude-fable-5-2"));
         editor
             .ai_state
             .config
@@ -592,13 +592,13 @@ mod model_selection_tests {
                 .resolve_reasoning_effort(Some("max")),
             None
         );
-        assert!(editor.ai_select_chat_model("claude_code", "claude-fable-5-1"));
+        assert!(editor.ai_select_chat_model("claude_code", "claude-fable-5-2"));
         assert_eq!(editor.ai_chat_reasoning_effort(), "max");
         assert!(editor.set_ai_chat_reasoning_effort("default"));
         assert_eq!(editor.ai_chat_reasoning_effort(), "low");
         assert!(editor.ai_set_profile("local"));
         assert!(editor.set_ai_chat_reasoning_effort("none"));
-        assert!(editor.ai_select_chat_model("claude_code", "claude-fable-5-1"));
+        assert!(editor.ai_select_chat_model("claude_code", "claude-fable-5-2"));
         assert_eq!(editor.ai_chat_reasoning_effort_selection(), "default");
         assert_eq!(editor.ai_chat_reasoning_effort(), "low");
     }
@@ -922,9 +922,9 @@ mod model_selection_tests {
         let mut editor = editor();
         editor.open_ai_chat_model_picker(super::super::ChatModelPickerSection::Model);
         for expected in [
-            "claude-sonnet-5-5",
-            "claude-opus-5-5",
-            "claude-fable-5-1",
+            "claude-sonnet-5-6",
+            "claude-opus-5-6",
+            "claude-fable-5-2",
             "claude-haiku-5-5",
         ] {
             super::super::input::InputHandler::handle_key_event(

@@ -321,7 +321,7 @@ impl Editor {
         if pending.question().is_some() {
             let summary = pending.summary();
             if let Some(conv) = self.conversation_mut() {
-                conv.append_assistant_message(summary, "Claude Agent".into());
+                conv.append_assistant_message(summary, "Claude Code".into());
             }
         } else {
             let mut pending = state.permission.take().expect("question callback");
@@ -686,7 +686,7 @@ impl Editor {
                 return;
             }
             if let Some(conv) = self.conversation_mut() {
-                conv.append_assistant_message(summary.clone(), "Claude Agent".into());
+                conv.append_assistant_message(summary.clone(), "Claude Code".into());
             }
         }
         // Claude's own prompts take the slot; an editor open_file waiting on

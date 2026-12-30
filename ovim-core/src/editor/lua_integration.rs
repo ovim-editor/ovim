@@ -415,6 +415,56 @@ mod chat_preference_tests {
     }
 
     #[test]
+    fn builtin_profiles_track_model_capabilities_across_providers() {
+        let (mut editor, _dir) = configured_editor("");
+        editor.open_ai_chat(ChatOpts::default()).unwrap();
+        for (name, model, default, supported, unsupported) in [
+            (
+                "codex_astra",
+                "gpt-6.3-astra",
+                "medium",
+                "persistent",
+                "none",
+            ),
+            (
+                "codex_astra_6_2",
+                "gpt-6.2-astra",
+                "low",
+                "ultra",
+                "persistent",
+            ),
+            ("codex_sol", "gpt-6.2-sol", "low", "ultra", "persistent"),
+            ("codex_terra", "gpt-6.1-terra", "low", "max", "none"),
+            ("openai_frontier", "gpt-6.3-astra", "medium", "max", "ultra"),
+            ("openai", "gpt-6.2-sol", "medium", "high", "none"),
+            ("openai_terra", "gpt-6.1-terra", "low", "none", "ultra"),
+            ("anthropic", "claude-sonnet-5-6", "medium", "xhigh", "none"),
+            (
+                "anthropic_frontier",
+                "claude-opus-5-6",
+                "medium",
+                "max",
+                "none",
+            ),
+            (
+                "anthropic_fable",
+                "claude-fable-5-2",
+                "high",
+                "medium",
+                "ultra",
+            ),
+        ] {
+            assert!(editor.ai_select_chat_profile(name));
+            assert_eq!(editor.ai_chat_selected_model(), model);
+            assert_eq!(editor.ai_chat_default_reasoning_effort(), default);
+            assert!(editor.set_ai_chat_reasoning_effort(supported), "{name}");
+            assert!(!editor.set_ai_chat_reasoning_effort(unsupported), "{name}");
+            assert_eq!(editor.ai_chat_reasoning_effort(), supported);
+            assert!(editor.set_ai_chat_reasoning_effort("default"));
+        }
+    }
+
+    #[test]
     fn builtins_and_unrelated_init_settings_do_not_override_the_saved_choice() {
         let (mut editor, _dir) = configured_editor("vim.ai.contexts.query = 'codex_terra'");
         assert_eq!(editor.ai_chat_effective_profile(), "claude_code");
@@ -442,7 +492,7 @@ mod chat_preference_tests {
             let (mut editor, dir) = configured_editor(source);
             assert_eq!(editor.ai_chat_effective_profile(), "codex_sol", "{source}");
             editor.open_ai_chat(ChatOpts::default()).unwrap();
-            assert_eq!(editor.ai_chat_selected_model(), "gpt-6.1-sol", "{source}");
+            assert_eq!(editor.ai_chat_selected_model(), "gpt-6.2-sol", "{source}");
             // A live picker change works, but does not rewrite authored config.
             assert!(editor.ai_select_chat_model("claude_code", "sonnet"));
             editor.execute_lua(source).unwrap();

@@ -308,7 +308,7 @@ pub struct AiChatSnapshot {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CodexAuthSnapshot {
-    /// `offer`, `refreshing`, `preparing_device_code`,
+    /// `offer`, `checking_account`, `starting_browser`, `preparing_device_code`,
     /// `waiting_for_device_code`, `waiting_for_browser`, or `error`.
     pub phase: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

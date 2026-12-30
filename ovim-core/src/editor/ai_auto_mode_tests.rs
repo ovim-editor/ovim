@@ -1,5 +1,5 @@
 //! Shell approval policy. Auto mode reviews every model-proposed shell program
-//! before it runs, on the local tool-batch path used by direct Codex, OpenAI,
+//! before it runs, on the local tool-batch path used by OpenAI,
 //! Anthropic and Ollama as well as on the Codex app-server dynamic path, and
 //! `sensitive_prompt` mode keeps its session grant for shell separate from
 //! path approvals. No test here reaches a real provider: Terra is replaced by

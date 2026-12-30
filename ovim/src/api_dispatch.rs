@@ -1169,7 +1169,8 @@ fn create_ai_chat_snapshot(editor: &Editor) -> Option<ovim::api::AiChatSnapshot>
         CodexAuthSnapshot {
             phase: match summary.phase {
                 CodexAuthDialogPhase::Offer => "offer",
-                CodexAuthDialogPhase::Refreshing => "refreshing",
+                CodexAuthDialogPhase::CheckingAccount => "checking_account",
+                CodexAuthDialogPhase::StartingBrowser => "starting_browser",
                 CodexAuthDialogPhase::PreparingDeviceCode => "preparing_device_code",
                 CodexAuthDialogPhase::WaitingForDeviceCode => "waiting_for_device_code",
                 CodexAuthDialogPhase::WaitingForBrowser => "waiting_for_browser",

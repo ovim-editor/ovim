@@ -39,7 +39,7 @@ let chat = {
     reasoningEffort: 'high', reasoningEffortSelection: 'default',
     reasoningEffortDefault: 'high', reasoningEfforts: ['default', 'low', 'medium', 'high'],
     profiles: [
-        {id:'claude_code', label:'Claude Agent', provider:'claude_code', model:'opus'},
+        {id:'claude_code', label:'Claude Code', provider:'claude_code', model:'opus'},
         {id:'codex_sol', label:'Codex', provider:'codex', model:'gpt-6-sol'},
         ...Array.from({length: 12}, (_, index) => ({id:'custom-' + index, label:'Custom ' + index, provider:'ollama', model:'local-' + index})),
     ],

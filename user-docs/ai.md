@@ -1,65 +1,59 @@
 # AI Setup
 
-This guide covers practical AI configuration in ovim:
+Open chat with `Space Space`. To attach code, select it visually first. On the
+first chat, choose a local harness or an API profile. Ovim remembers your
+choice. Use `/model` to change it and `/effort` to see the supported levels.
+If you dismiss the initial question, the built-in chat profile runs Claude Code.
 
-- Recommended setup: Codex with a ChatGPT/Codex subscription
-- Preferred setup: Lua API in `init.lua`
-- Secure API key handling without `~/.zshrc`
-- Legacy `ai.toml` compatibility
+## Choose how to connect
 
-## Recommendation
+| Profile | What runs | Setup |
+| --- | --- | --- |
+| `claude_code` | Installed Claude Code through the official Agent SDK | Install Node.js, npm and Claude Code. Authenticate in Claude Code. |
+| `codex_*` | Installed Codex through its app-server | Install a current Codex CLI. Run `codex login` or use the sign-in prompt. |
+| `openai`, `openai_*` | OpenAI API | Configure an OpenAI API key. |
+| `anthropic`, `anthropic_*` | Anthropic Messages API | Configure an Anthropic API key. |
+| `local` | Ollama | Start Ollama and install the configured model. |
 
-Open AI chat with `Space Space`. Visually select text and press `Space Space`
-to open the same chat with that code attached to the composer. When a direct
-Codex profile needs credentials, Ovim shows a
-sign-in dialog at the point of use:
+Local harnesses use the account and billing configured in each CLI. Each user
+authenticates directly with the provider. API profiles are billed separately.
+Selecting a built-in harness never silently switches to an API profile.
+Check your account's access before choosing a model.
 
-1. Press `Enter` to sign in. In a local terminal, Ovim opens ChatGPT sign-in in
-   your browser. Over SSH, Ovim instead shows a verification URL and one-time
-   device code that you can use in any browser; no port forwarding is needed.
-2. Complete sign-in and return to Ovim; the pending draft or unchanged
-   selection resumes automatically.
-3. Press `Esc` instead to dismiss the dialog without losing the draft or
-   selection.
+### Codex sign-in and migration
 
-Press `D` to choose device-code sign-in explicitly or `B` to choose the local
-browser callback. Device codes expire after 15 minutes. Only enter a code when
-you started the login yourself in Ovim.
+Ovim uses the [Codex app-server](https://developers.openai.com/codex/app-server)
+for account status, login, threads, streaming, steering and editor tool calls.
+Codex owns credential storage and refresh. Both `codex` and `codex_app_server`
+use this transport. On upgrade from 1.22, Ovim leaves the old private
+`ovim/codex-auth.json` file untouched and ignores it. If you only signed in
+through the older Ovim flow, sign in again through Codex.
 
-Ovim stores its own refreshable credentials as `ovim/codex-auth.json` in the
-platform config directory (`~/.config` on Linux,
-`~/Library/Application Support` on macOS). It refreshes them before expiry and,
-after an unexpected `401 Unauthorized`, refreshes and retries once.
+Press Enter to open the Codex browser flow locally. Over SSH, Enter starts the
+device flow. Press D for device or B for browser explicitly. Only enter a code
+for a login you started. Escape dismisses the dialog and preserves your draft.
+After sign-in Ovim resumes the pending draft or unchanged selection.
 
-Ovim deliberately does not import, share, or refresh Codex CLI credentials.
-OAuth refresh tokens rotate, so two applications using the same credential
-lineage can periodically invalidate each other. Codex CLI may be installed and
-signed in separately, but it is not required for Ovim.
+Codex manages chat history in native threads. Ovim requests a read-only
+sandbox and supplies editor tools under the `ovim` namespace. Ovim checks tool
+permissions and records results. Single edits and command classifications
+use fresh, isolated threads. See [OpenAI's integration guide](https://developers.openai.com/blog/codex-as-a-platform).
 
-Select `/model codex_astra` to use `gpt-6-astra` at medium reasoning effort.
-The profile supports low, medium, high, xhigh, and max effort.
+### OpenAI model profiles
 
-The first time you open chat (`<Space><Space>`) without a remembered choice or
-a chat profile in your own configuration, Ovim asks how to run inference:
-**Claude** (Claude Agent on your Claude subscription, recommended), **Codex**
-(your ChatGPT plan, with Ovim as the agent harness), or another provider from
-the model picker. The choice is remembered; change it any time from the model
-picker. Dismissing the question keeps the built-in default for that session,
-which is the Claude Agent.
+| Model | Codex profile | API profile |
+| --- | --- | --- |
+| GPT-6.3 Astra | `codex_astra` | `openai_frontier` |
+| GPT-6.2 Astra | `codex_astra_6_2` | `openai_astra_6_2` |
+| GPT-6.2 Sol | `codex_sol` | `openai` |
+| GPT-6.1 Terra | `codex_terra` | `openai_terra` |
+| GPT-6 Luna | `codex_luna` | `openai_fast` |
 
-The built-in Codex profiles use `gpt-6.1-sol` at medium effort for chat and
-`gpt-5.6-terra` at low effort for read-only queries. With
-the default `codex` provider, Ovim—not Codex app-server—is the agent harness.
-Ovim sends its own tool schemas, records tool intent, applies auto-mode policy,
-executes approved effects in the repository, and returns results for the next
-inference round. Codex's read-only workspace sandbox is therefore not involved
-in repository reads or writes.
-
-For direct OpenAI API profiles, `openai_fast` uses `gpt-6-luna` and `openai`
-uses `gpt-6-sol`. Both use `none` reasoning effort for tool calls through
-Chat Completions. `openai_frontier` remains on `gpt-5.2` until Ovim supports
-GPT-6 Astra tool calls through the Responses API; `codex_astra` provides Astra
-through the Codex route.
+The built-in query and selection profile is `codex_terra` at low effort.
+`/model codex_astra` selects Astra 6.3 at medium effort. The picker includes
+Codex-only levels such as `persistent` on Astra 6.3. GPT-6 API profiles use
+the [Responses API](https://developers.openai.com/api/docs/guides/latest-model)
+with storage disabled. Other OpenAI-compatible profiles retain Chat Completions.
 
 When Ovim starts outside Git, an editable chat asks before treating the current
 folder as its project boundary. Approving creates a durable, folder-scoped chat
@@ -67,11 +61,11 @@ identity and enables shell and mutation tools only within that folder. Denying
 or dismissing the prompt keeps those tools disabled. Read-only chats never gain
 shell or mutation access, even for an approved folder.
 
-Web search in Ovim's own harness uses [Exa](https://dashboard.exa.ai/api-keys).
+Ovim's web search tool for Codex uses [Exa](https://dashboard.exa.ai/api-keys).
 Nothing asks for it up front: the first time an agent calls `web_search` or
 `web_fetch` without a key, Ovim offers the Exa dialog. Paste an Exa API key, or
 click the link to sign in and create one. Dismissing it stops the offer; reopen
-it any time with `/exa`. Claude Agent chats use Claude's own web tools instead. Ovim stores the key beside `codex-auth.json` as
+it any time with `/exa`. Claude Code uses its own web tools. Ovim stores the Exa key as
 `ovim/exa-auth.json` in the platform config directory, using an atomic,
 owner-only file on Unix. Set `EXA_API_KEY` to supply a key without storing it;
 the environment value takes precedence.
@@ -164,9 +158,9 @@ The lifecycle, navigation, and snapshot tools remain available when the live
 GUI host and the profile's network scope are both present.
 
 Auto mode is the default. Read-only local inspection and tests run immediately;
-context-dependent commands are reviewed by subscription-backed Terra at low
+context-dependent commands are reviewed by GPT-6.1 Terra at low
 effort. The same review gates every provider that can run shell commands
-(direct Codex, OpenAI, Anthropic, Ollama, and Codex app-server): no shell
+(Codex, OpenAI, Anthropic and Ollama): no shell
 program outside the read-only allowlist runs until Terra allows it. Terra treats
 routine project-local formatting, building, linting, and
 testing as authorized when they are reasonable steps toward your requested
@@ -320,8 +314,10 @@ turn ends.
 Every spawn names an exact catalog model and reasoning effort. Ovim derives the
 catalog from configured provider profiles and rejects invalid pairs before
 allocating durable state. The catalog ID is `profile/model`, for example
-`codex_sol/gpt-6.1-sol`. `codex_app_server` profiles are excluded because their
-nested provider session cannot be safely reconstructed in the child harness.
+`openai/gpt-6.2-sol`. Ovim's snapshot-only child sessions require a compatible
+API or local profile. Both Codex spellings and Claude Code run their own agent
+loops and cannot serve as these children. An API child uses its own key and
+can incur API charges even if the parent uses a local CLI.
 
 The built-in harness allows explorer and reviewer trees to depth two, with at
 most three concurrent agents, eight queued agents, four children per parent,
@@ -443,9 +439,9 @@ Use `vim.ai.setup(...)` in Lua to customize these defaults.
 
 `ai.toml` still works, but it is legacy compatibility.
 
-## Claude Agent
+## Running Claude Code
 
-Select **Claude Agent** (the built-in `claude_code` profile) from the model picker, or enter
+Select **Claude Code** (the built-in `claude_code` profile) from the model picker, or enter
 `/model claude_code`. Both GUI Ovim and terminal Ovim keep their normal chat
 interface. The official Claude Agent SDK runs your installed, unmodified
 Claude Code executable. Claude owns its tools, permissions, settings, skills,
@@ -458,8 +454,8 @@ Claude's own terminal flow:
 claude auth login
 ```
 
-The SDK is not bundled with Ovim. The first Claude Agent chat installs the
-pinned version (`@anthropic-ai/claude-agent-sdk` 0.3.278) with npm into
+The SDK is not bundled with Ovim. The first Claude Code chat installs the
+pinned version (`@anthropic-ai/claude-agent-sdk` 0.3.358) with npm into
 `~/.cache/ovim/claude-agent-sdk/` and checks it against a known hash; later
 chats reuse it. Ovim does not read Claude credential files or implement its own
 Claude login.
@@ -478,7 +474,7 @@ folder that has project Claude configuration, the chat shows a one-time note;
 run `claude` in that folder once and accept its trust prompt to enable the
 project settings.
 
-Codex remains the shipped default. Choosing a profile or Claude model in the
+Choosing a profile or Claude model in the
 GUI or terminal picker (including `/model`) remembers it for new chats across
 projects and restarts. Queries and configured profiles are unchanged. The
 preference is stored in Ovim's local data directory (`~/.local/share/ovim/chat-preference.json`
@@ -487,7 +483,7 @@ invalid, or no-longer-configured selections fall back to configured defaults.
 A failed save is reported in the status message; the live choice still works.
 
 Explicit settings in `init.lua` take precedence on startup and `:reload`.
-To always start chat with Claude Agent:
+To always start chat with Claude Code, set the chat context in Lua.
 
 ```lua
 vim.ai.contexts.chat = "claude_code"
@@ -499,8 +495,8 @@ A picker change still takes effect immediately; reloading configuration restores
 the explicit settings. A profile passed to `vim.ai.open_chat` applies only to that
 chat and does not replace the saved preference.
 
-The model picker in both the GUI and terminal offers Claude Agent entries for
-`default`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-1`, and
+The model picker in both the GUI and terminal offers Claude Code entries for
+`default`, `claude-sonnet-5-6`, `claude-opus-5-6`, `claude-fable-5-2`, and
 `claude-haiku-5-5`. Select a row to change the model within
 the same profile. In terminal Ovim, `/model` opens the picker; arrow keys select
 and Enter returns to the composer. With the Claude profile active, `/model opus`
@@ -508,7 +504,7 @@ and Enter returns to the composer. With the Claude profile active, `/model opus`
 precedence, so `/model codex_sol` still switches providers.
 
 These exact IDs were checked against [Anthropic's model reference](https://platform.claude.com/docs/en/models/overview)
-on 2026-09-29. They are not a list of your account's entitlements. Other aliases,
+on 2026-12-30. They are not a list of your account's entitlements. Other aliases,
 such as `fable`, and deployment-specific IDs can be entered with `/model`; the
 `haiku` alias selects `claude-haiku-5-5`.
 Claude enforces model availability. The older `claude-haiku-4-5-20251001` is no
@@ -517,9 +513,11 @@ previously selected effort when it is used. `default` leaves the model unset, us
 configuration. Ovim remembers the last selected profile/model pair. Selecting
 a profile by name uses its configured model. Stop an active turn before changing
 the selection.
-Ovim's model defaults are Medium for Fable 5.1, Opus 5.5, and Haiku 5.5, and High for Sonnet 5.5,
-following [Anthropic's effort guidance](https://platform.claude.com/docs/en/build-with-claude/effort)
-for Opus/Sonnet and choosing Medium for Fable's interactive use. An explicit
+Ovim uses medium effort for Sonnet 5.6, Opus 5.6, Fable 5.2 and Haiku 5.5
+in Claude Code. The API profiles use medium except for Fable 5.2, which defaults to high.
+The corresponding API profiles are `anthropic`, `anthropic_frontier`,
+`anthropic_fable` and `anthropic_fast`. See [Anthropic's effort guidance](https://platform.claude.com/docs/en/build-with-claude/effort).
+An explicit
 `/effort` selection overrides the profile's `reasoning_effort`, which in turn
 overrides the model default. Choose Default effort to restore that precedence.
 The `default` model and unrecognized custom IDs leave effort to Claude unless
@@ -632,8 +630,8 @@ vim.ai.setup({
   profiles = {
     codex_sol = {
       provider = "codex",
-      model = "gpt-6.1-sol",
-      reasoning_effort = "medium",
+      model = "gpt-6.2-sol",
+      reasoning_effort = "low",
       scope_network = true,
     },
     codex_luna = {
@@ -643,26 +641,16 @@ vim.ai.setup({
     },
     codex_terra = {
       provider = "codex",
-      model = "gpt-5.6-terra",
+      model = "gpt-6.1-terra",
       reasoning_effort = "low",
     },
   },
 })
 ```
 
-The `codex` provider does not accept an API key. Ovim normally refreshes its
-credentials without intervention. If refresh is rejected, it marks that
-credential lineage for renewal and shows the browser sign-in dialog the next
-time Codex inference is opened or submitted.
-
-To change accounts manually, remove Ovim's `codex-auth.json`, then open AI chat
-and press `Enter` in the sign-in dialog. This does
-not sign Codex CLI in or out.
-
-To retain the previous Codex-owned harness explicitly, configure
-`provider = "codex_app_server"`. That strategy launches `codex app-server` and
-keeps its native threads, sandbox, and orchestration. Ovim never falls back to
-it silently when direct inference fails.
+To switch the Codex account, close Ovim and run `codex logout` followed by
+`codex login`. See [Codex authentication](https://developers.openai.com/codex/auth)
+for supported sign-in methods. For a separate API key, choose `provider = "openai"`.
 
 In AI chat, a single Escape hides the panel without interrupting the agent or
 clearing the conversation—even while a review or approval is pending. You can
@@ -705,8 +693,8 @@ a message such as `/usr/lib/x fails to load` is sent to the model as written.
 - `/model` opens the profile and model picker.
 - `/model codex_sol` switches directly to a named profile.
 - `/effort` opens the combined picker on reasoning effort.
-- `/effort default|none|low|medium|high|xhigh|max` sets the per-chat effort.
-  Provider support remains model-specific; current Codex models accept `max`.
+- `/effort default|none|low|medium|high|xhigh|max|ultra|persistent` sets the per-chat effort.
+  Only levels supported by the selected model and provider are accepted.
 - `/permissions` opens the provider permission section. Supplying a stable mode
   ID selects it directly when the active provider supports it.
 - `/clear` clears the current conversation and starts a fresh provider context.
@@ -840,17 +828,9 @@ brew install adhvfed/tap/strok
 
 ## API-key providers
 
-Codex is the default hosted path. The following sections apply only when you
-deliberately configure a raw API provider.
-
-### OpenAI Key Permissions (Restricted Key)
-
-For ovim's OpenAI integration, a restricted key only needs:
-
-- `Model capabilities`: write/request enabled
-- `List models`: optional (`None` is fine)
-
-Everything else can stay `None` for this use case.
+Configure a separate developer key for each API provider. A restricted OpenAI
+key needs permission to call Responses for GPT-6, or Chat Completions for
+older profiles. Ovim's built-in picker does not require listing API models.
 
 ### 1) Set API Key Securely (No `~/.zshrc`)
 
@@ -925,7 +905,7 @@ vim.ai.setup({
 ```
 
 When a Lua profile omits `provider`, Ovim infers it from the model name. Codex
-model names (`gpt-6-*`, `gpt-5.6-*`) select the Codex login unless the profile
+model names (including the GPT-6 profiles above and `gpt-5.6-*`) select the Codex login unless the profile
 names an API key (`api_key` or `api_key_env`) or `OPENAI_API_KEY` is set, in
 which case they use the OpenAI API as older configurations did. Set `provider`
 explicitly so the choice never depends on the environment.

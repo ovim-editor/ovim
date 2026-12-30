@@ -16,6 +16,15 @@ pub enum ChatRole {
     Tool,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct DynamicToolOutput {
+    pub text: String,
+    pub images: Vec<ImageAttachment>,
+}
+
+pub type DynamicToolResult = Result<DynamicToolOutput, String>;
+pub type DynamicToolSender = tokio::sync::oneshot::Sender<DynamicToolResult>;
+
 #[derive(Debug)]
 pub enum StreamChunk {
     /// Provider-owned tool observations. These must never enter Ovim's executor.
@@ -69,7 +78,7 @@ pub enum StreamChunk {
     /// A Codex app-server dynamic tool call that must execute against live editor state.
     DynamicToolRequest {
         call: ToolCallInfo,
-        response: tokio::sync::oneshot::Sender<Result<String, String>>,
+        response: DynamicToolSender,
     },
     /// A queued user steer was accepted by the active provider turn.
     SteerAccepted {
@@ -130,6 +139,12 @@ pub struct ImageAttachment {
 }
 
 impl ImageAttachment {
+    pub(crate) fn data_url(&self) -> String {
+        use base64::Engine;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&self.data);
+        format!("data:{};base64,{encoded}", self.mime_type)
+    }
+
     pub fn file_name(&self) -> String {
         self.path
             .file_name()

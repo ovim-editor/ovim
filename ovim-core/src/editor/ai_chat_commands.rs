@@ -54,7 +54,7 @@ const AI_CHAT_SLASH_COMMANDS: &[AiChatSlashCompletion] = &[
     },
     AiChatSlashCompletion {
         command: "/effort",
-        usage: "/effort [default|none|low|medium|high|xhigh|max]",
+        usage: "/effort [default|none|low|medium|high|xhigh|max|ultra|persistent]",
         description: "Choose the chat reasoning effort",
         kind: AiChatSlashCommandKind::Effort,
     },

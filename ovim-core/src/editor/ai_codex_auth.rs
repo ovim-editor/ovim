@@ -1,17 +1,11 @@
-use crate::ai::codex_auth::{self, CredentialReadiness};
-use crate::ai::AiProviderKind;
+use crate::ai::codex_auth::{self, AuthEvent, LoginMethod};
 use crate::{KeyCode, KeyEvent};
 
 use super::ai_state::{
     CodexAuthDialog, CodexAuthDialogPhase, CodexAuthDialogSummary, CodexAuthResume,
-    PendingCodexAuth, PendingCodexAuthReceiver,
+    PendingCodexAuth,
 };
 use super::Editor;
-
-enum PendingCodexAuthOutcome {
-    Completion(anyhow::Result<()>),
-    DeviceCode(anyhow::Result<codex_auth::DeviceLoginCode>),
-}
 
 fn is_ssh_session() -> bool {
     is_ssh_session_with(|name| std::env::var_os(name))
@@ -61,12 +55,12 @@ impl Editor {
         profile_name: &str,
         resume: CodexAuthResume,
     ) -> bool {
-        let direct_codex = self
+        let uses_codex = self
             .ai_state
             .config
             .resolve_profile(profile_name)
-            .is_some_and(|profile| profile.provider == AiProviderKind::Codex);
-        if !direct_codex {
+            .is_some_and(|profile| profile.provider.uses_codex_app_server());
+        if !uses_codex {
             return true;
         }
 
@@ -77,94 +71,54 @@ impl Editor {
             return false;
         }
 
-        match codex_auth::credential_readiness() {
-            CredentialReadiness::Ready => true,
-            CredentialReadiness::RefreshRequired => {
-                self.start_codex_auth_refresh(resume);
-                false
-            }
-            CredentialReadiness::LoginRequired(detail) => {
-                self.ai_state.codex_auth_dialog = Some(CodexAuthDialog {
-                    phase: CodexAuthDialogPhase::Offer,
-                    detail: Some(detail),
-                    authorize_url: None,
-                    user_code: None,
-                    resume,
-                });
-                false
-            }
+        if self.ai_state.codex_account_ready && matches!(resume, CodexAuthResume::SubmitChat) {
+            return true;
         }
-    }
 
-    fn start_codex_auth_refresh(&mut self, resume: CodexAuthResume) {
-        let (tx, receiver) = tokio::sync::oneshot::channel();
-        let task = tokio::spawn(async move {
-            let _ = tx.send(codex_auth::refresh_for_ui().await);
-        });
+        self.ai_state.codex_account_ready = false;
         self.ai_state.codex_auth_dialog = Some(CodexAuthDialog {
-            phase: CodexAuthDialogPhase::Refreshing,
+            phase: CodexAuthDialogPhase::CheckingAccount,
             detail: None,
             authorize_url: None,
             user_code: None,
             resume,
         });
-        self.ai_state.pending_codex_auth = Some(PendingCodexAuth {
-            receiver: PendingCodexAuthReceiver::Completion(receiver),
-            task,
-        });
-    }
-
-    fn start_codex_browser_login(&mut self) {
-        self.ai_state.pending_codex_auth = None;
-        match codex_auth::begin_login() {
-            Ok(attempt) => {
-                self.ai_state.pending_external_url = Some(attempt.authorize_url.clone());
-                if let Some(dialog) = self.ai_state.codex_auth_dialog.as_mut() {
-                    dialog.phase = CodexAuthDialogPhase::WaitingForBrowser;
-                    dialog.detail = None;
-                    dialog.authorize_url = Some(attempt.authorize_url);
-                    dialog.user_code = None;
-                }
-                self.ai_state.pending_codex_auth = Some(PendingCodexAuth {
-                    receiver: PendingCodexAuthReceiver::Completion(attempt.receiver),
-                    task: attempt.task,
-                });
-            }
-            Err(error) => {
-                if let Some(dialog) = self.ai_state.codex_auth_dialog.as_mut() {
-                    dialog.phase = CodexAuthDialogPhase::Error;
-                    dialog.detail = Some(error.to_string());
-                    dialog.authorize_url = None;
-                    dialog.user_code = None;
-                }
-            }
+        if cfg!(test) {
+            // Unit tests must never start the user's Codex CLI.
+            self.handle_codex_auth_event(AuthEvent::Checked(Ok(false)));
+        } else {
+            self.spawn_codex_auth(None);
         }
+        false
     }
 
-    fn start_codex_device_login(&mut self) {
-        self.ai_state.pending_codex_auth = None;
-        let (tx, receiver) = tokio::sync::oneshot::channel();
-        let task = tokio::spawn(async move {
-            let _ = tx.send(codex_auth::request_device_login().await);
+    fn spawn_codex_auth(&mut self, method: Option<LoginMethod>) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            self.show_codex_auth_error("Codex sign-in needs an active background runtime.".into());
+            return;
+        };
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let task = runtime.spawn(async move {
+            let outcome = match method {
+                Some(method) => AuthEvent::Completed(codex_auth::login(method, &sender).await),
+                None => AuthEvent::Checked(codex_auth::check_account().await),
+            };
+            let _ = sender.send(outcome);
         });
+        self.ai_state.pending_codex_auth = Some(PendingCodexAuth { receiver, task });
+    }
+
+    fn start_codex_login(&mut self, method: LoginMethod) {
         if let Some(dialog) = self.ai_state.codex_auth_dialog.as_mut() {
-            dialog.phase = CodexAuthDialogPhase::PreparingDeviceCode;
+            dialog.phase = match method {
+                LoginMethod::Browser => CodexAuthDialogPhase::StartingBrowser,
+                LoginMethod::DeviceCode => CodexAuthDialogPhase::PreparingDeviceCode,
+            };
             dialog.detail = None;
             dialog.authorize_url = None;
             dialog.user_code = None;
         }
-        self.ai_state.pending_codex_auth = Some(PendingCodexAuth {
-            receiver: PendingCodexAuthReceiver::DeviceCode(receiver),
-            task,
-        });
-    }
-
-    fn start_preferred_codex_login(&mut self) {
-        if is_ssh_session() {
-            self.start_codex_device_login();
-        } else {
-            self.start_codex_browser_login();
-        }
+        self.spawn_codex_auth(Some(method));
     }
 
     pub(crate) fn handle_codex_auth_key(&mut self, key: KeyEvent) {
@@ -183,19 +137,24 @@ impl Editor {
                 );
             }
             (Some(CodexAuthDialogPhase::Offer | CodexAuthDialogPhase::Error), KeyCode::Enter) => {
-                self.start_preferred_codex_login();
+                let method = if is_ssh_session() {
+                    LoginMethod::DeviceCode
+                } else {
+                    LoginMethod::Browser
+                };
+                self.start_codex_login(method);
             }
             (
                 Some(CodexAuthDialogPhase::Offer | CodexAuthDialogPhase::Error),
                 KeyCode::Char('d' | 'D'),
             ) => {
-                self.start_codex_device_login();
+                self.start_codex_login(LoginMethod::DeviceCode);
             }
             (
                 Some(CodexAuthDialogPhase::Offer | CodexAuthDialogPhase::Error),
                 KeyCode::Char('b' | 'B'),
             ) => {
-                self.start_codex_browser_login();
+                self.start_codex_login(LoginMethod::Browser);
             }
             (Some(CodexAuthDialogPhase::WaitingForBrowser), KeyCode::Char('o' | 'O')) => {
                 self.ai_state.pending_external_url = self
@@ -209,74 +168,75 @@ impl Editor {
     }
 
     pub fn poll_pending_codex_auth(&mut self) -> bool {
-        let outcome = {
-            let Some(pending) = self.ai_state.pending_codex_auth.as_mut() else {
-                return false;
-            };
-            match &mut pending.receiver {
-                PendingCodexAuthReceiver::Completion(receiver) => match receiver.try_recv() {
-                    Ok(result) => Some(PendingCodexAuthOutcome::Completion(result)),
-                    Err(tokio::sync::oneshot::error::TryRecvError::Empty) => None,
-                    Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
-                        Some(PendingCodexAuthOutcome::Completion(Err(anyhow::anyhow!(
-                            "Codex sign-in task stopped unexpectedly"
-                        ))))
-                    }
-                },
-                PendingCodexAuthReceiver::DeviceCode(receiver) => match receiver.try_recv() {
-                    Ok(result) => Some(PendingCodexAuthOutcome::DeviceCode(result)),
-                    Err(tokio::sync::oneshot::error::TryRecvError::Empty) => None,
-                    Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
-                        Some(PendingCodexAuthOutcome::DeviceCode(Err(anyhow::anyhow!(
-                            "Codex device sign-in task stopped unexpectedly"
-                        ))))
-                    }
-                },
-            }
-        };
-        let Some(outcome) = outcome else {
+        use tokio::sync::mpsc::error::TryRecvError;
+
+        let Some(pending) = self.ai_state.pending_codex_auth.as_mut() else {
             return false;
         };
-        self.ai_state.pending_codex_auth = None;
-
-        match outcome {
-            PendingCodexAuthOutcome::DeviceCode(Ok(code)) => {
-                if let Some(dialog) = self.ai_state.codex_auth_dialog.as_mut() {
-                    dialog.phase = CodexAuthDialogPhase::WaitingForDeviceCode;
-                    dialog.detail = None;
-                    dialog.authorize_url = Some(code.verification_url.clone());
-                    dialog.user_code = Some(code.user_code.clone());
-                }
-                let (tx, receiver) = tokio::sync::oneshot::channel();
-                let task = tokio::spawn(async move {
-                    let _ = tx.send(codex_auth::complete_device_login(code).await);
-                });
-                self.ai_state.pending_codex_auth = Some(PendingCodexAuth {
-                    receiver: PendingCodexAuthReceiver::Completion(receiver),
-                    task,
-                });
+        match pending.receiver.try_recv() {
+            Ok(event) => self.handle_codex_auth_event(event),
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => {
+                self.ai_state.pending_codex_auth = None;
+                self.show_codex_auth_error("Codex sign-in task stopped unexpectedly.".into());
             }
-            PendingCodexAuthOutcome::Completion(Ok(())) => {
+        }
+        true
+    }
+
+    fn handle_codex_auth_event(&mut self, event: AuthEvent) {
+        if !matches!(&event, AuthEvent::Prompt(_)) {
+            self.ai_state.pending_codex_auth = None;
+        }
+
+        match event {
+            AuthEvent::Prompt(prompt) => {
+                if let Some(dialog) = self.ai_state.codex_auth_dialog.as_mut() {
+                    dialog.phase = if prompt.user_code.is_some() {
+                        CodexAuthDialogPhase::WaitingForDeviceCode
+                    } else {
+                        self.ai_state.pending_external_url = Some(prompt.url.clone());
+                        CodexAuthDialogPhase::WaitingForBrowser
+                    };
+                    dialog.authorize_url = Some(prompt.url);
+                    dialog.user_code = prompt.user_code;
+                }
+            }
+            AuthEvent::Checked(Ok(false)) => {
+                if let Some(dialog) = self.ai_state.codex_auth_dialog.as_mut() {
+                    dialog.phase = CodexAuthDialogPhase::Offer;
+                    dialog.detail = Some(
+                        "Sign in with the installed Codex CLI to use your ChatGPT plan.".into(),
+                    );
+                }
+            }
+            AuthEvent::Checked(Ok(true)) | AuthEvent::Completed(Ok(())) => {
+                if matches!(event, AuthEvent::Completed(_)) {
+                    self.set_status_message("Signed in to Codex");
+                }
+                self.ai_state.codex_account_ready = true;
                 let resume = self
                     .ai_state
                     .codex_auth_dialog
                     .take()
                     .map(|dialog| dialog.resume)
                     .unwrap_or(CodexAuthResume::None);
-                self.set_status_message("Signed in to Codex for Ovim");
                 self.resume_after_codex_auth(resume);
             }
-            PendingCodexAuthOutcome::Completion(Err(error))
-            | PendingCodexAuthOutcome::DeviceCode(Err(error)) => {
-                if let Some(dialog) = self.ai_state.codex_auth_dialog.as_mut() {
-                    dialog.phase = CodexAuthDialogPhase::Error;
-                    dialog.detail = Some(error.to_string());
-                    dialog.authorize_url = None;
-                    dialog.user_code = None;
-                }
+            AuthEvent::Checked(Err(error)) | AuthEvent::Completed(Err(error)) => {
+                self.show_codex_auth_error(error.to_string());
             }
         }
-        true
+    }
+
+    fn show_codex_auth_error(&mut self, detail: String) {
+        self.ai_state.pending_external_url = None;
+        if let Some(dialog) = self.ai_state.codex_auth_dialog.as_mut() {
+            dialog.phase = CodexAuthDialogPhase::Error;
+            dialog.detail = Some(detail);
+            dialog.authorize_url = None;
+            dialog.user_code = None;
+        }
     }
 
     fn resume_after_codex_auth(&mut self, resume: CodexAuthResume) {
@@ -298,7 +258,7 @@ mod tests {
     use crate::mode::Mode;
     use crate::Modifiers;
 
-    fn direct_codex_editor() -> Editor {
+    fn codex_editor() -> Editor {
         let mut editor = Editor::default();
         let profile = editor.ai_state.active_profile.clone();
         editor
@@ -307,7 +267,7 @@ mod tests {
             .profiles
             .get_mut(&profile)
             .expect("default profile")
-            .provider = AiProviderKind::Codex;
+            .provider = crate::ai::AiProviderKind::Codex;
         editor
     }
 
@@ -355,8 +315,8 @@ mod tests {
     }
 
     #[test]
-    fn opening_direct_codex_chat_prompts_contextually() {
-        let mut editor = direct_codex_editor();
+    fn opening_codex_chat_prompts_contextually() {
+        let mut editor = codex_editor();
         editor.open_ai_chat(ChatOpts::default()).unwrap();
         assert_eq!(editor.mode(), Mode::AiChat);
         assert_eq!(
@@ -367,7 +327,7 @@ mod tests {
 
     #[test]
     fn chat_submit_is_guarded_before_consuming_the_draft_or_allocating_a_turn() {
-        let mut editor = direct_codex_editor();
+        let mut editor = codex_editor();
         editor.open_ai_chat(ChatOpts::default()).unwrap();
         let chat = editor.ai_state.chat.as_mut().unwrap();
         chat.input = "inspect this project".into();
@@ -390,8 +350,33 @@ mod tests {
     }
 
     #[test]
+    fn existing_codex_account_skips_the_login_offer() {
+        let mut editor = codex_editor();
+        editor.open_ai_chat(ChatOpts::default()).unwrap();
+        editor.handle_codex_auth_event(AuthEvent::Checked(Ok(true)));
+
+        assert!(!editor.has_codex_auth_dialog());
+        assert!(editor.ensure_codex_auth_for_chat_submit());
+    }
+
+    #[test]
+    fn managed_browser_prompt_queues_the_codex_link() {
+        let mut editor = codex_editor();
+        editor.open_ai_chat(ChatOpts::default()).unwrap();
+
+        editor.handle_codex_auth_event(AuthEvent::Prompt(codex_auth::LoginPrompt {
+            url: "https://example.test/login".into(),
+            user_code: None,
+        }));
+
+        let summary = editor.codex_auth_dialog_summary().unwrap();
+        assert_eq!(summary.phase, CodexAuthDialogPhase::WaitingForBrowser);
+        assert_eq!(editor.take_pending_external_url(), summary.authorize_url);
+    }
+
+    #[test]
     fn auth_dialog_captures_mode_keys_globally() {
-        let mut editor = direct_codex_editor();
+        let mut editor = codex_editor();
         editor.open_ai_chat(ChatOpts::default()).unwrap();
         editor.set_mode(Mode::Normal);
 

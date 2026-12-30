@@ -216,13 +216,13 @@ test("read-only chats stay restricted even when permission checks are bypassed",
 test("passes explicit model, effort, and native resume", async () => {
     const { options } = await run([result], {
         request: {
-            model: "claude-fable-5-1",
-            effort: "medium",
+            model: "claude-fable-5-2",
+            effort: "xhigh",
             resume: "previous-session",
         },
     });
-    assert.equal(options.model, "claude-fable-5-1");
-    assert.equal(options.effort, "medium");
+    assert.equal(options.model, "claude-fable-5-2");
+    assert.equal(options.effort, "xhigh");
     assert.equal(options.resume, "previous-session");
 });
 
