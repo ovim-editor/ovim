@@ -83,3 +83,65 @@ async fn a_reopened_document_accepts_publications_from_version_one() {
     assert_eq!(messages, vec!["after reopening".to_string()]);
     lsp.stop().await;
 }
+
+/// A server can suppress consecutive empty publications. Keep typing after
+/// fixing a syntax error, so the only retraction races with the next edit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_single_clear_survives_typing_and_saving() {
+    let mut lsp = FakeLsp::start("for (let i = 0; i < 3; i++) {}\n").await;
+    let manager = lsp.manager();
+    let uri = lsp.uri(0);
+    publish(&lsp, "',' expected");
+    lsp.test.keys("f;r ");
+    lsp.pump_until("the syntax error", |lsp| {
+        !lsp.test.editor.diagnostics_for_line(0).is_empty()
+    })
+    .await;
+    std::fs::remove_file(lsp.root(0).join("auto-diagnostics.json")).unwrap();
+
+    lsp.test.keys("r;");
+    lsp.test.editor.ensure_lsp_document_synced().await;
+    lsp.test.keys("A <Esc>");
+    lsp.test.editor.send_lsp_changes_if_modified().await;
+    assert!(manager.get_document_version(&uri).await > manager.get_last_sent_version(&uri).await);
+
+    manager
+        .set_diagnostics(uri.clone(), "fakels", vec![], None)
+        .await;
+    lsp.test.keys("A <Esc>:w<CR>");
+    lsp.wait_for_event(0, "textDocument/didSave").await;
+    lsp.pump_until("the only clear to reach the display", |lsp| {
+        lsp.test.editor.diagnostics_for_line(0).is_empty()
+    })
+    .await;
+    assert!(manager.get_diagnostics(&uri).await.is_empty());
+    assert_eq!(lsp.test.editor.get_diagnostic_count().await.0, 0);
+    assert!(lsp.violations(0).is_empty());
+    lsp.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn edit_between_clear_and_redraw_does_not_keep_old_errors() {
+    let mut lsp = FakeLsp::start("one\n").await;
+    publish(&lsp, "obsolete");
+    lsp.test.keys("Ax<Esc>");
+    lsp.pump_until("the error before the edit", |lsp| {
+        !lsp.test.editor.diagnostics_for_line(0).is_empty()
+    })
+    .await;
+    std::fs::remove_file(lsp.root(0).join("auto-diagnostics.json")).unwrap();
+
+    let manager = lsp.manager();
+    let uri = lsp.uri(0);
+    let version = manager.get_last_sent_version(&uri).await;
+    manager
+        .set_diagnostics(uri, "fakels", vec![], Some(version))
+        .await;
+    // The manager has accepted the clear, but the UI hasn't fetched it yet.
+    lsp.test.keys("Ay<Esc>");
+    lsp.test.editor.ensure_lsp_document_synced().await;
+    lsp.settle().await;
+    assert!(lsp.test.editor.diagnostics_for_line(0).is_empty());
+    assert_eq!(lsp.test.editor.get_diagnostic_count().await.0, 0);
+    lsp.stop().await;
+}

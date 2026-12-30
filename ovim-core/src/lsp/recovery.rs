@@ -310,11 +310,12 @@ impl LspManager {
         }
         {
             let mut diags = self.diagnostics.lock().await;
-            for server_map in diags.values_mut() {
-                server_map.remove(server_id);
+            for document in diags.values_mut() {
+                if document.by_server.remove(server_id).is_some() {
+                    document.merged = None;
+                }
             }
         }
-        self.merged_diagnostics_cache.lock().await.clear();
         self.deferred_diagnostics
             .lock()
             .await

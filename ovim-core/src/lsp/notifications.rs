@@ -7,7 +7,7 @@
 
 use super::{
     protocol, utils::compute_simple_diff, ChangeDebouncer, JsonRpcMessage, LspManager,
-    LspNotification, CHANGE_DEBOUNCE_MS, MAX_DOCUMENT_SIZE,
+    LspNotification, ServerDocument, CHANGE_DEBOUNCE_MS, MAX_DOCUMENT_SIZE,
 };
 use anyhow::{anyhow, Result};
 use lsp_types::{
@@ -18,7 +18,7 @@ use lsp_types::{
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::Mutex;
 
 /// Hard ceiling for lifecycle notifications (didOpen/didSave/didClose).
 /// `LanguageServer::notify` never waits for the writer task any more (a
@@ -201,9 +201,16 @@ impl LspManager {
         text: &Arc<str>,
     ) -> Result<bool> {
         let key = (server_id.to_string(), uri.clone());
-        if self.server_documents.insert(key.clone(), None).is_some() {
-            return Ok(false);
+        match self.server_documents.entry(key.clone()) {
+            dashmap::mapref::entry::Entry::Occupied(_) => return Ok(false),
+            dashmap::mapref::entry::Entry::Vacant(entry) => {
+                entry.insert(ServerDocument::default());
+            }
         }
+        let snapshot = ServerDocument {
+            version: Some(version),
+            text: Some(text.clone()),
+        };
 
         // Clone the server out of the DashMap: holding the shard read guard
         // across the notify await blocks any concurrent server insert or
@@ -216,7 +223,7 @@ impl LspManager {
         // A server that did not ask for open/close notifications still holds
         // the document as far as bookkeeping goes; it is just never told.
         if !server.wants_open_close() {
-            self.server_documents.insert(key, Some(text.clone()));
+            self.server_documents.insert(key, snapshot);
             return Ok(true);
         }
 
@@ -239,7 +246,7 @@ impl LspManager {
 
         // Record the exact text the server now holds — the baseline for all
         // future incremental diffs to this server (OV-00326).
-        self.server_documents.insert(key, Some(text.clone()));
+        self.server_documents.insert(key, snapshot);
         Ok(true)
     }
 
@@ -251,7 +258,7 @@ impl LspManager {
     /// real content corrupts the server's copy of the document (OV-00326).
     ///
     /// Returns `Ok(true)` if the notification was actually sent, or
-    /// `Ok(false)` if the baseline already matched (nothing to send).
+    /// `Ok(false)` if the server already has this version or declines changes.
     async fn send_did_change_to_server(
         &self,
         uri: &Uri,
@@ -306,9 +313,10 @@ impl LspManager {
             return Ok(false);
         }
 
+        let key = (server_id.to_string(), uri.clone());
         let Some(baseline) = self
             .server_documents
-            .get(&(server_id.to_string(), uri.clone()))
+            .get(&key)
             .map(|entry| entry.value().clone())
         else {
             // This server never saw the document (it started after the
@@ -319,21 +327,25 @@ impl LspManager {
                 .await
                 .map_err(DidChangeFailure::from_notify);
         };
-        let supports_incremental = server.supports_incremental_sync().await;
+        // Partial broadcast retries may revisit a server that already
+        // accepted this version.
+        if baseline.version.is_some_and(|sent| sent >= version) {
+            return Ok(false);
+        }
 
+        let supports_incremental = server.supports_incremental_sync().await;
         let full_doc_size = text.len();
-        let content_changes = match (supports_incremental, &baseline) {
+        let content_changes = match (supports_incremental, &baseline.text) {
             (true, Some(old)) => {
-                if let Some((range, new_text)) = compute_simple_diff(old, text) {
-                    vec![TextDocumentContentChangeEvent {
-                        range: Some(range),
-                        range_length: None,
-                        text: new_text,
-                    }]
-                } else {
-                    // Content identical to what this server already has.
-                    return Ok(false);
-                }
+                // Coalesced edits can restore the previous text. Advance the
+                // server's version with an empty insertion so its next
+                // diagnostics carry the current version.
+                let (range, new_text) = compute_simple_diff(old, text).unwrap_or_default();
+                vec![TextDocumentContentChangeEvent {
+                    range: Some(range),
+                    range_length: None,
+                    text: new_text,
+                }]
             }
             _ => {
                 if std::env::var("OVIM_LSP_DEBUG").is_ok() {
@@ -380,8 +392,13 @@ impl LspManager {
 
         // The notification is in the server's ordered outgoing queue: record
         // `text` as this server's content so the next diff builds on it.
-        self.server_documents
-            .insert((server_id.to_string(), uri.clone()), Some(text.clone()));
+        self.server_documents.insert(
+            key,
+            ServerDocument {
+                version: Some(version),
+                text: Some(text.clone()),
+            },
+        );
 
         Ok(true)
     }
@@ -479,7 +496,7 @@ impl LspManager {
             // next flush for every server in this document's group.
             for mut entry in self.server_documents.iter_mut() {
                 if entry.key().1 == uri {
-                    *entry.value_mut() = None;
+                    entry.value_mut().text = None;
                 }
             }
         }
@@ -746,8 +763,6 @@ impl LspManager {
                 Ok(Ok(actually_sent)) => {
                     any_synced = true;
                     any_sent = any_sent || actually_sent;
-                    // Even no-diff (Ok(false)) means this server is in sync
-                    // (OV-00211).
                 }
                 Ok(Err(failure)) if failure.retryable => {
                     retryable_failure = true;
@@ -1470,16 +1485,10 @@ impl LspManager {
     /// Processes pending notifications from language servers
     /// Should be called regularly from the main event loop
     pub async fn process_notifications(self: &Arc<Self>) -> usize {
-        let mut rx = self.notification_rx.lock().await;
-        let mut notifications = Vec::new();
-
-        // Process all pending notifications (non-blocking)
-        while let Ok(notification) = rx.try_recv() {
-            notifications.push(notification);
-        }
-        drop(rx);
-        // What arrived while the channel was full is newer than all of it.
-        notifications.extend(self.take_overflow_notifications());
+        // A producer can immediately start filling the next batch. Sorting
+        // overflow and handling messages both happen outside the lock.
+        let batch = std::mem::take(&mut *self.notifications.lock().await);
+        let notifications = batch.into_ordered();
 
         let count = notifications.len();
         for notification in notifications {
@@ -1583,26 +1592,20 @@ impl LspManager {
     /// Server-initiated requests are answered from this task, never queued
     /// behind the editor loop: it can be parked for minutes (`:terminal`,
     /// `:!cmd`) and a server waiting for its `workspace/configuration` answer
-    /// would stall meanwhile. Notifications go through the bounded channel;
-    /// when it is full, the ones that only the latest of matters (diagnostics
-    /// of a document, progress of a token) are kept in `overflow_notifications`
-    /// instead of being dropped.
+    /// would stall meanwhile. Notifications are batched until the next tick.
     pub async fn start_notification_listener(self: &Arc<Self>, server_id: String) {
         let Some(server) = self.server_handle(&server_id) else {
             return;
         };
-        let tx = self.notification_tx.clone();
         let sid = server_id.clone();
-        let dropped_counter = self.dropped_notifications.clone();
-        let overflow = self.overflow_notifications.clone();
         let manager = Arc::downgrade(self);
 
         let handle = tokio::spawn(async move {
             while let Some(msg) = server.receive().await {
+                let Some(manager) = manager.upgrade() else {
+                    break;
+                };
                 if msg.is_request() {
-                    let Some(manager) = manager.upgrade() else {
-                        break;
-                    };
                     let sid = sid.clone();
                     tokio::spawn(async move {
                         manager.handle_server_request(&sid, msg).await;
@@ -1617,31 +1620,16 @@ impl LspManager {
                     message: msg,
                 };
 
-                // Never block on a slow receiver: it would stop this server's
-                // output from being read.
-                match tx.try_send(notification) {
-                    Ok(()) => {}
-                    Err(mpsc::error::TrySendError::Full(full)) => {
-                        let Some(key) = overflow_key(&full) else {
-                            let count = dropped_counter.fetch_add(1, Ordering::Relaxed);
-                            if count.is_multiple_of(100) {
-                                // Log every 100 dropped notifications to avoid spam
-                                lsp_error!(
-                                    "Listener",
-                                    "Notification channel full, dropped {} notifications so far",
-                                    count + 1
-                                );
-                            }
-                            continue;
-                        };
-                        if let Ok(mut held) = overflow.lock() {
-                            held.insert(key, (next_overflow_sequence(), full));
-                        }
-                    }
-                    Err(mpsc::error::TrySendError::Closed(_)) => {
-                        // Manager dropped, stop listening
-                        lsp_error!("Listener", "Notification channel closed, stopping listener");
-                        break;
+                if !manager.notifications.lock().await.push(notification) {
+                    let count = manager
+                        .dropped_notifications
+                        .fetch_add(1, Ordering::Relaxed);
+                    if count.is_multiple_of(100) {
+                        lsp_error!(
+                            "Listener",
+                            "Notification queue full, dropped {} notifications so far",
+                            count + 1
+                        );
                     }
                 }
             }
@@ -1650,28 +1638,43 @@ impl LspManager {
         // Store the handle so we can abort it on server stop
         self.listener_handles.insert(server_id, handle);
     }
+}
 
-    /// Takes the notifications kept because the channel was full, in the
-    /// order the server sent them.
-    fn take_overflow_notifications(&self) -> Vec<LspNotification> {
-        let Ok(mut held) = self.overflow_notifications.lock() else {
-            return Vec::new();
-        };
-        let mut taken: Vec<_> = std::mem::take(&mut *held).into_values().collect();
-        taken.sort_by_key(|(sequence, _)| *sequence);
-        taken
-            .into_iter()
-            .map(|(_, notification)| notification)
-            .collect()
+/// Keep the first messages in order, then only the latest update per subject.
+/// The queue and its overflow must be drained together. Otherwise a new clear
+/// can slip into a freed queue slot and run before an older overflow error.
+#[derive(Default)]
+pub(super) struct NotificationBatch {
+    queued: Vec<LspNotification>,
+    overflow: std::collections::HashMap<super::OverflowKey, (usize, LspNotification)>,
+    sequence: usize,
+}
+
+impl NotificationBatch {
+    const CAPACITY: usize = 1000;
+
+    fn push(&mut self, notification: LspNotification) -> bool {
+        if self.queued.len() < Self::CAPACITY {
+            self.queued.push(notification);
+        } else if let Some(key) = overflow_key(&notification) {
+            self.sequence += 1;
+            self.overflow.insert(key, (self.sequence, notification));
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn into_ordered(mut self) -> Vec<LspNotification> {
+        let mut overflow: Vec<_> = self.overflow.into_values().collect();
+        overflow.sort_unstable_by_key(|(sequence, _)| *sequence);
+        self.queued
+            .extend(overflow.into_iter().map(|(_, message)| message));
+        self.queued
     }
 }
 
-fn next_overflow_sequence() -> u64 {
-    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    SEQUENCE.fetch_add(1, Ordering::Relaxed)
-}
-
-/// What a notification that found the channel full is kept under: (server,
+/// What a notification that found the queue full is kept under: (server,
 /// method, subject). A newer notification with the same key replaces it, so
 /// only the latest diagnostics of a document or progress of a token survive.
 /// `None` for the notifications that are simply dropped.
@@ -1768,14 +1771,10 @@ mod tests {
             .unwrap(),
         );
 
-        manager
-            .notification_tx
-            .send(LspNotification {
-                server_id: "java".to_string(),
-                message: request,
-            })
-            .await
-            .expect("queue server request");
+        assert!(manager.notifications.lock().await.push(LspNotification {
+            server_id: "java".to_string(),
+            message: request,
+        }));
 
         let processed =
             tokio::time::timeout(Duration::from_millis(100), manager.process_notifications())
@@ -1931,11 +1930,17 @@ mod tests {
 
         manager.server_documents.insert(
             ("rust".to_string(), uri.clone()),
-            Some(Arc::from("stale\n")),
+            ServerDocument {
+                version: Some(1),
+                text: Some(Arc::from("stale\n")),
+            },
         );
         manager.server_documents.insert(
             ("rust".to_string(), other_uri.clone()),
-            Some(Arc::from("keep\n")),
+            ServerDocument {
+                version: Some(1),
+                text: Some(Arc::from("keep\n")),
+            },
         );
 
         manager
@@ -1947,7 +1952,7 @@ mod tests {
             manager
                 .server_documents
                 .get(&("rust".to_string(), uri.clone()))
-                .map(|entry| entry.value().clone()),
+                .map(|entry| entry.text.clone()),
             Some(None),
             "force-full resend must drop the recorded baseline but keep the document open"
         );
@@ -1955,7 +1960,7 @@ mod tests {
             manager
                 .server_documents
                 .get(&("rust".to_string(), other_uri.clone()))
-                .map(|entry| entry.value().clone()),
+                .map(|entry| entry.text.clone()),
             Some(Some(Arc::from("keep\n"))),
             "baselines for other documents must be untouched"
         );
@@ -2087,8 +2092,31 @@ mod tests {
             .await
             .expect("flush v3");
 
+        // An edit undone within one debounce interval still advances the
+        // version, so diagnostics published for the final text can be accepted.
+        manager
+            .did_change(uri.clone(), "rust", Arc::from(v3a), Some(Arc::from(v3)))
+            .await
+            .unwrap();
+        manager
+            .did_change(uri.clone(), "rust", Arc::from(v3), Some(Arc::from(v3a)))
+            .await
+            .unwrap();
+        let (_, restored_version) = manager
+            .flush_pending_changes_broadcast(&uri, "rust")
+            .await
+            .expect("flush restored text")
+            .expect("restored text synced");
+
+        // A partial broadcast retry must not send this version again.
+        assert!(!manager
+            .send_did_change_to_server(&uri, "rust", "rust", &Arc::from(v3), restored_version)
+            .await
+            .map_err(|failure| failure.error)
+            .expect("retry already queued version"));
+
         // Wait for the fake server process to have received all frames:
-        // 1 didOpen + 3 didChange.
+        // 1 didOpen + 4 didChange.
         let mut frames: Vec<serde_json::Value> = Vec::new();
         for _ in 0..100 {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -2105,7 +2133,7 @@ mod tests {
                     )
                 })
                 .count()
-                >= 4
+                >= 5
             {
                 break;
             }
@@ -2138,6 +2166,11 @@ mod tests {
                         .as_array()
                         .expect("contentChanges")
                     {
+                        if version == i64::from(restored_version) {
+                            assert_eq!(change["text"].as_str(), Some(""));
+                            assert_eq!(change["range"]["start"], change["range"]["end"]);
+                            assert!(change["range"].is_object());
+                        }
                         mirror = apply_content_change(&mirror, change);
                     }
                 }
@@ -2145,7 +2178,8 @@ mod tests {
             }
         }
 
-        assert_eq!(did_change_count, 3, "frames: {:#?}", frames);
+        assert_eq!(did_change_count, 4, "frames: {:#?}", frames);
+        assert_eq!(last_version, i64::from(restored_version));
         assert_eq!(
             mirror, v3,
             "server-side reconstruction diverged from the editor's buffer"
@@ -2217,9 +2251,13 @@ mod tests {
         let manager = LspManager::new();
         let uri = Uri::from_str("file:///tmp/ovim-queue-full.rs").expect("uri");
         manager.servers.insert("rust".to_string(), server);
-        manager
-            .server_documents
-            .insert(("rust".to_string(), uri.clone()), Some(Arc::from("a\n")));
+        manager.server_documents.insert(
+            ("rust".to_string(), uri.clone()),
+            ServerDocument {
+                version: Some(1),
+                text: Some(Arc::from("a\n")),
+            },
+        );
         let failure = manager
             .send_did_change_to_server(&uri, "rust", "rust", &Arc::from("ab\n"), 2)
             .await
@@ -2326,9 +2364,13 @@ mod tests {
             .lock()
             .await
             .insert(uri.clone(), 7);
-        manager
-            .server_documents
-            .insert(("rust".to_string(), uri.clone()), Some(Arc::from("x")));
+        manager.server_documents.insert(
+            ("rust".to_string(), uri.clone()),
+            ServerDocument {
+                version: Some(7),
+                text: Some(Arc::from("x")),
+            },
+        );
 
         // Even though no server is registered, this must succeed because
         // the duplicate guard returns early before touching servers.
@@ -2363,9 +2405,13 @@ mod tests {
         manager
             .language_server_index
             .insert("rust".to_string(), vec!["rust".to_string()]);
-        manager
-            .server_documents
-            .insert(("rust".to_string(), uri.clone()), Some(Arc::from("x")));
+        manager.server_documents.insert(
+            ("rust".to_string(), uri.clone()),
+            ServerDocument {
+                version: Some(3),
+                text: Some(Arc::from("x")),
+            },
+        );
 
         // The group's only server already holds the document and is not
         // registered as running. Without the guard this would try to send a

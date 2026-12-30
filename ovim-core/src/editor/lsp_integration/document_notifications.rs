@@ -420,7 +420,12 @@ impl Editor {
                 state.last_flushed_content.clone()
             };
             let content: Arc<str> = Arc::from(self.buffers[index].rope().to_string());
-            if !force_full_resend && old_content.as_deref() == Some(&*content) {
+            // Undo can restore the flushed text just before a tab switch.
+            // Supersede any queued intermediate edit before it reaches the server.
+            if !force_full_resend
+                && state.target_lsp_version.is_none()
+                && old_content.as_deref() == Some(&*content)
+            {
                 if let Some(state) = self.lsp.state.document_sync.get_mut(&file_path) {
                     state.buffer_modified = false;
                 }

@@ -71,6 +71,19 @@ struct StoredDiagnostics {
     diagnostics: Vec<Diagnostic>,
 }
 
+#[derive(Default)]
+struct DocumentDiagnostics {
+    by_server: HashMap<String, StoredDiagnostics>,
+    // Merged diagnostics share the same lock as the publications they describe.
+    merged: Option<Vec<Diagnostic>>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct ServerDocument {
+    version: Option<i32>,
+    text: Option<Arc<str>>,
+}
+
 #[derive(Clone, Debug)]
 struct DeferredDiagnostics {
     diagnostics: Vec<Diagnostic>,
@@ -117,8 +130,8 @@ pub struct DisplayDiagnostics {
     pub doc_version: i32,
     pub last_sent: i32,
     pub diagnostics: Vec<Diagnostic>,
-    /// Published for the document's current version. When false they are the
-    /// servers' latest publications for an older one.
+    /// Safe to apply to this version. An explicit clear has no positions
+    /// and remains valid across edits until a server publishes again.
     pub current: bool,
 }
 
@@ -211,14 +224,8 @@ pub struct LspManager {
     /// Using DashMap for lock-free concurrent access
     servers: DashMap<String, LanguageServer>,
 
-    /// Diagnostics per file URI, per server_id
-    /// Outer key: URI, inner key: server_id, value: diagnostics from that server
-    diagnostics: Mutex<HashMap<Uri, HashMap<String, StoredDiagnostics>>>,
-
-    /// Cached merged diagnostics per URI (OV-00151)
-    /// Invalidated when set_diagnostics() stores new data for a URI.
-    /// Avoids calling merge_diagnostics() 2-3x per tick under lock.
-    merged_diagnostics_cache: Mutex<HashMap<Uri, Vec<Diagnostic>>>,
+    /// Diagnostic publications and their merged cache for each file URI.
+    diagnostics: Mutex<HashMap<Uri, DocumentDiagnostics>>,
 
     /// Document versions for change tracking (bumped immediately in did_change)
     document_versions: Mutex<HashMap<Uri, i32>>,
@@ -239,9 +246,9 @@ pub struct LspManager {
     /// clear diagnostics from the previous document version.
     deferred_diagnostics: Mutex<HashMap<(Uri, String), DeferredDiagnostics>>,
 
-    /// Channel for receiving notifications from language servers (bounded to prevent memory issues)
-    notification_tx: mpsc::Sender<LspNotification>,
-    notification_rx: Mutex<mpsc::Receiver<LspNotification>>,
+    /// Swapped out as one batch so overflow cannot overtake newer messages.
+    notifications: Mutex<notifications::NotificationBatch>,
+    dropped_notifications: AtomicU64,
 
     /// Pending changes being debounced per document
     /// Coalesces rapid changes to reduce LSP traffic by ~1000x
@@ -254,17 +261,11 @@ pub struct LspManager {
     /// slow server.
     flush_gates: DashMap<Uri, Arc<Mutex<()>>>,
 
-    /// The documents each server has been sent `didOpen` for, keyed by
-    /// (server_id, uri); the entry is the exact text that server last
-    /// received (via didOpen or a successful didChange). This is the ONLY
-    /// trustworthy baseline for incremental diffs: editor-side snapshots
-    /// can lag or be poisoned by flush races, and diffing against anything
-    /// other than what the server actually holds corrupts the server's
-    /// copy of the document (OV-00326). `None` is an open document whose
-    /// text is unknown, so the next update must be a full one. A server
-    /// without an entry has never opened the document and must get a
-    /// `didOpen`, not a `didChange`.
-    server_documents: DashMap<(String, Uri), Option<Arc<str>>>,
+    /// Open documents keyed by (server_id, uri). The recorded text is the
+    /// last snapshot queued to that server and the baseline for incremental
+    /// diffs. Unknown text requires a full update. The version is absent
+    /// while a didOpen is being queued.
+    server_documents: DashMap<(String, Uri), ServerDocument>,
 
     /// Channel for debounce flush requests (URI to flush)
     flush_tx: mpsc::Sender<Uri>,
@@ -285,14 +286,6 @@ pub struct LspManager {
     /// These come from server-initiated workspace/applyEdit requests
     workspace_edit_tx: mpsc::Sender<PendingWorkspaceEdit>,
     workspace_edit_rx: Mutex<mpsc::Receiver<PendingWorkspaceEdit>>,
-
-    /// Notifications that found `notification_tx` full and are worth keeping:
-    /// the latest per (server, method, subject) instead of every one.
-    overflow_notifications: Arc<std::sync::Mutex<HashMap<OverflowKey, (u64, LspNotification)>>>,
-
-    /// BUG FIX: Counter for dropped notifications when channel is full
-    /// Prevents blocking when notification receiver is slow
-    dropped_notifications: Arc<AtomicU64>,
 
     /// Serializes startup and registry publication; cancellation releases the gate.
     startup_gates: DashMap<String, Arc<Mutex<()>>>,
@@ -351,20 +344,17 @@ fn root_server_id(language: &str, root_path: &Path) -> String {
 impl LspManager {
     /// Creates a new LSP manager
     pub fn new() -> Self {
-        // Use bounded channel to prevent unbounded memory growth from notifications
-        let (notification_tx, notification_rx) = mpsc::channel(1000);
         let (flush_tx, flush_rx) = mpsc::channel(100);
         let (workspace_edit_tx, workspace_edit_rx) = mpsc::channel(100);
         Self {
             servers: DashMap::new(),
             diagnostics: Mutex::new(HashMap::new()),
-            merged_diagnostics_cache: Mutex::new(HashMap::new()),
             document_versions: Mutex::new(HashMap::new()),
             last_sent_versions: Mutex::new(HashMap::new()),
             last_local_edit: Mutex::new(HashMap::new()),
             deferred_diagnostics: Mutex::new(HashMap::new()),
-            notification_tx,
-            notification_rx: Mutex::new(notification_rx),
+            notifications: Mutex::default(),
+            dropped_notifications: AtomicU64::new(0),
             change_debouncers: DashMap::new(),
             flush_gates: DashMap::new(),
             server_documents: DashMap::new(),
@@ -375,8 +365,6 @@ impl LspManager {
             current_progress: Mutex::new(HashMap::new()),
             workspace_edit_tx,
             workspace_edit_rx: Mutex::new(workspace_edit_rx),
-            overflow_notifications: Arc::default(),
-            dropped_notifications: Arc::new(AtomicU64::new(0)),
             startup_gates: DashMap::new(),
             listener_handles: DashMap::new(),
             language_server_index: DashMap::new(),
@@ -402,8 +390,7 @@ impl LspManager {
         self.diagnostics_changed.swap(false, Ordering::SeqCst)
     }
 
-    /// Gets the number of dropped notifications (when channel was full)
-    /// BUG FIX: Added to track notification backpressure
+    /// Notifications discarded during bursts that exceeded the queue limit.
     pub fn get_dropped_notification_count(&self) -> u64 {
         self.dropped_notifications.load(Ordering::Relaxed)
     }
@@ -672,7 +659,7 @@ impl LspManager {
         for stored in diagnostics
             .get_mut(uri)
             .into_iter()
-            .flat_map(|s| s.values_mut())
+            .flat_map(|document| document.by_server.values_mut())
         {
             stored.version = None;
             stored.observed_version = 0;
@@ -848,37 +835,14 @@ impl LspManager {
 
     /// Gets diagnostics for a file (merged from all servers, cached)
     pub async fn get_diagnostics(&self, uri: &Uri) -> Vec<Diagnostic> {
-        // Check cache first (OV-00151)
-        {
-            let cache = self.merged_diagnostics_cache.lock().await;
-            if let Some(cached) = cache.get(uri) {
-                return cached.clone();
-            }
-        }
-
-        // Cache miss: merge and store
-        let merged = {
-            let diagnostics = self.diagnostics.lock().await;
-            let result = diagnostics
-                .get(uri)
-                .map(Self::merge_diagnostics)
-                .unwrap_or_default();
-            crate::lsp_debug!(
-                "DIAGNOSTICS",
-                "get_diagnostics: uri={} found={} stored_uris={:?}",
-                uri.as_str(),
-                result.len(),
-                diagnostics.keys().map(|u| u.as_str()).collect::<Vec<_>>()
-            );
-            result
+        let mut diagnostics = self.diagnostics.lock().await;
+        let Some(document) = diagnostics.get_mut(uri) else {
+            return Vec::new();
         };
-
-        {
-            let mut cache = self.merged_diagnostics_cache.lock().await;
-            cache.insert(uri.clone(), merged.clone());
-        }
-
-        merged
+        document
+            .merged
+            .get_or_insert_with(|| Self::merge_diagnostics(&document.by_server))
+            .clone()
     }
 
     /// Snapshot diagnostics whose positions belong to the current document.
@@ -905,12 +869,17 @@ impl LspManager {
         let sent = self.last_sent_versions.lock().await;
         let last_sent = sent.get(uri).copied().unwrap_or(0);
         let diagnostics = self.diagnostics.lock().await;
-        let stored = diagnostics.get(uri);
+        let stored = diagnostics.get(uri).map(|document| &document.by_server);
         let is_current = |stored: &&StoredDiagnostics| {
             stored.version.unwrap_or(stored.observed_version) == current
         };
-        let has_current = stored
-            .is_none_or(|sets| sets.is_empty() || sets.values().any(|stored| is_current(&stored)));
+        // A one-shot clear can reach the cache just before another edit.
+        // If every server retracted its diagnostics there is nothing left
+        // for the editor to project through subsequent edits.
+        let has_current = stored.is_none_or(|sets| {
+            sets.values().all(|set| set.diagnostics.is_empty())
+                || sets.values().any(|set| is_current(&set))
+        });
         let merged = match stored {
             None => Vec::new(),
             Some(_) if last_sent < current => Vec::new(),
@@ -964,7 +933,8 @@ impl LspManager {
     pub async fn list_all_diagnostics(&self) -> Vec<(Uri, Vec<Diagnostic>, Vec<i32>)> {
         let diagnostics = self.diagnostics.lock().await;
         let mut out = Vec::new();
-        for (uri, server_map) in diagnostics.iter() {
+        for (uri, document) in diagnostics.iter() {
+            let server_map = &document.by_server;
             let merged = Self::merge_diagnostics(server_map);
             if !merged.is_empty() {
                 let mut versions = server_map
@@ -1005,132 +975,75 @@ impl LspManager {
             .filter(|d| diagnostic_range_is_valid(&d.range))
             .collect();
 
-        // Reject stale diagnostics — two cases:
-        //
-        // (a) Server sent a version: drop if version < document_versions[uri].
-        //     Since did_change() now bumps document_versions *immediately*,
-        //     this catches diagnostics arriving during the debounce window.
-        //
-        // (b) Server omitted version (None): drop if we have unsent edits
-        //     (last_sent_versions[uri] < document_versions[uri]).  The server
-        //     can only have seen up to last_sent, so its diagnostics cannot
-        //     reflect pending content.  (OV-00162)
-        let observed_version = {
-            let versions = self.document_versions.lock().await;
-            if let Some(&current_version) = versions.get(&uri) {
-                if let Some(diag_version) = version {
-                    if diag_version < current_version {
-                        crate::lsp_debug!(
-                            "DIAGNOSTICS",
-                            "Dropping stale diagnostics: server={} diag_version={} current_doc_version={}",
-                            server_id,
-                            diag_version,
-                            current_version
-                        );
-                        return;
-                    }
-                } else {
-                    // No version from server — check if we have unsent edits
-                    let sent = self.last_sent_versions.lock().await;
-                    let last_sent = sent.get(&uri).copied().unwrap_or(0);
-                    drop(sent);
-                    if last_sent < current_version {
-                        // The server can only have seen up to last_sent, so
-                        // this publication reflects older content. A stale
-                        // NON-EMPTY set must not be applied later as if it
-                        // described the newer document — drop it; the server
-                        // republishes once the flush lands. But an EMPTY
-                        // publication (a clear) may be the server's ONLY
-                        // retraction (save-only publishers): defer it like
-                        // the settle window below so already-retracted
-                        // errors don't keep rendering until the next save.
-                        // apply_deferred_diagnostics discards it if the
-                        // document version moves on (OV-00336; scope
-                        // narrowed to clears per external review).
-                        if !diagnostics.is_empty() {
-                            crate::lsp_debug!(
-                                "DIAGNOSTICS",
-                                "Dropping unversioned diagnostics (unsent edits): server={} last_sent={} current={}",
-                                server_id,
-                                last_sent,
-                                current_version
-                            );
-                            return;
-                        }
-                        let edit_time = self
-                            .last_local_edit
-                            .lock()
-                            .await
-                            .get(&uri)
-                            .copied()
-                            .unwrap_or_else(Instant::now);
-                        self.deferred_diagnostics.lock().await.insert(
-                            (uri.clone(), server_id.to_string()),
-                            DeferredDiagnostics {
-                                diagnostics,
-                                document_version: current_version,
-                                last_edit: edit_time,
-                                apply_after: Instant::now()
-                                    + Duration::from_millis(UNVERSIONED_DIAGNOSTICS_SETTLE_MS),
-                            },
-                        );
-                        crate::lsp_debug!(
-                            "DIAGNOSTICS",
-                            "Deferring unversioned clearing publication (unsent edits): server={} last_sent={} current={}",
-                            server_id,
-                            last_sent,
-                            current_version
-                        );
-                        return;
-                    }
-
-                    // Unversioned diagnostics arriving too soon after local edits can
-                    // still be for older content (server race with newer didChange).
-                    // Keep the latest publication and apply it after the settle window;
-                    // discarding it can leave old diagnostics cached forever when this
-                    // publication is the server's only clearing update.
-                    let last_edit = self.last_local_edit.lock().await.get(&uri).copied();
-                    if let Some(edit_time) = last_edit {
-                        if edit_time.elapsed()
-                            < Duration::from_millis(UNVERSIONED_DIAGNOSTICS_SETTLE_MS)
-                        {
-                            let apply_after = edit_time
-                                + Duration::from_millis(UNVERSIONED_DIAGNOSTICS_SETTLE_MS);
-                            self.deferred_diagnostics.lock().await.insert(
-                                (uri.clone(), server_id.to_string()),
-                                DeferredDiagnostics {
-                                    diagnostics,
-                                    document_version: current_version,
-                                    last_edit: edit_time,
-                                    apply_after,
-                                },
-                            );
-                            crate::lsp_debug!(
-                                "DIAGNOSTICS",
-                                "Deferring unversioned diagnostics (recent local edit): server={} elapsed_ms={} uri={}",
-                                server_id,
-                                edit_time.elapsed().as_millis(),
-                                uri.as_str()
-                            );
-                            return;
-                        }
-                    }
+        // Serialize publication and deferred replay for the same revision.
+        let versions = self.document_versions.lock().await;
+        let current = versions.get(&uri).copied().unwrap_or(0);
+        if let Some(version) = version {
+            if version < current {
+                // A late clear can still retract an earlier error, but must
+                // leave newer publications (including pending ones) alone.
+                if diagnostics.is_empty() {
+                    self.store_diagnostics(&uri, server_id, diagnostics, Some(version), current)
+                        .await;
                 }
+                return;
             }
-            versions.get(&uri).copied().unwrap_or(0)
-        };
+        } else if current > 0 {
+            let sent = self.get_last_sent_version(&uri).await;
+            if sent < current && !diagnostics.is_empty() {
+                // The server cannot know the positions in the unsent text.
+                return;
+            }
 
-        self.deferred_diagnostics
-            .lock()
+            // Some servers publish an empty list only once. Keep that
+            // retraction even when the user has already typed another edit.
+            let now = Instant::now();
+            let last_edit = self.last_local_edit.lock().await.get(&uri).copied();
+            let settle = Duration::from_millis(UNVERSIONED_DIAGNOSTICS_SETTLE_MS);
+            let apply_after = if sent < current {
+                Some(now + settle)
+            } else {
+                last_edit.map(|edit| edit + settle).filter(|at| *at > now)
+            };
+            if let Some(apply_after) = apply_after {
+                self.deferred_diagnostics.lock().await.insert(
+                    (uri, server_id.to_string()),
+                    DeferredDiagnostics {
+                        diagnostics,
+                        document_version: current,
+                        last_edit: last_edit.unwrap_or(now),
+                        apply_after,
+                    },
+                );
+                return;
+            }
+        }
+
+        if self
+            .store_diagnostics(&uri, server_id, diagnostics, version, current)
             .await
-            .remove(&(uri.clone(), server_id.to_string()));
+        {
+            self.deferred_diagnostics
+                .lock()
+                .await
+                .remove(&(uri, server_id.to_string()));
+        }
+    }
 
+    async fn store_diagnostics(
+        &self,
+        uri: &Uri,
+        server_id: &str,
+        diagnostics: Vec<Diagnostic>,
+        version: Option<i32>,
+        observed_version: i32,
+    ) -> bool {
         let mut diags = self.diagnostics.lock().await;
-        let uri_for_cache = uri.clone();
-        let entry = diags.entry(uri).or_default();
+        let document = diags.entry(uri.clone()).or_default();
 
         if let Some(diag_version) = version {
-            if let Some(existing) = entry.get(server_id).and_then(|s| s.version) {
+            if let Some(stored) = document.by_server.get(server_id) {
+                let existing = stored.version.unwrap_or(stored.observed_version);
                 if diag_version < existing {
                     crate::lsp_debug!(
                         "DIAGNOSTICS",
@@ -1139,12 +1052,12 @@ impl LspManager {
                         diag_version,
                         existing
                     );
-                    return;
+                    return false;
                 }
             }
         }
 
-        entry.insert(
+        document.by_server.insert(
             server_id.to_string(),
             StoredDiagnostics {
                 version,
@@ -1152,53 +1065,57 @@ impl LspManager {
                 diagnostics,
             },
         );
-        drop(diags); // Release diagnostics lock before acquiring cache lock
-
-        // Invalidate merged cache for this URI (OV-00151)
-        {
-            let mut cache = self.merged_diagnostics_cache.lock().await;
-            cache.remove(&uri_for_cache);
-        }
+        document.merged = None;
         self.diagnostics_changed.store(true, Ordering::SeqCst);
+        true
     }
 
     /// Apply unversioned diagnostics held during the post-edit settle window.
     ///
-    /// The editor calls this once per tick. A deferred publication is discarded
-    /// only when a newer local edit superseded the document state it describes.
+    /// Non-empty publications carry positions tied to one revision. A clear
+    /// retracts the server's previous publication even across further edits,
+    /// since some servers publish an empty set only on a non-empty to empty
+    /// transition.
     pub async fn apply_deferred_diagnostics(&self) {
+        if self.deferred_diagnostics.lock().await.is_empty() {
+            return;
+        }
         let now = Instant::now();
-        let ready = {
-            let mut pending = self.deferred_diagnostics.lock().await;
-            let ready_keys: Vec<_> = pending
-                .iter()
-                .filter(|(_, value)| value.apply_after <= now)
-                .map(|(key, _)| key.clone())
-                .collect();
+        let versions = self.document_versions.lock().await;
+        let sent = self.last_sent_versions.lock().await;
+        let local_edits = self.last_local_edit.lock().await;
+        let mut pending = self.deferred_diagnostics.lock().await;
+        let ready_keys: Vec<_> = pending
+            .iter()
+            .filter(|((uri, _), value)| {
+                value.apply_after <= now && sent.get(uri) >= versions.get(uri)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
 
-            ready_keys
-                .into_iter()
-                .filter_map(|key| pending.remove(&key).map(|value| (key, value)))
-                .collect::<Vec<_>>()
-        };
-
-        for ((uri, server_id), deferred) in ready {
-            let current_version = self
-                .document_versions
-                .lock()
-                .await
-                .get(&uri)
-                .copied()
-                .unwrap_or(0);
-            let last_edit = self.last_local_edit.lock().await.get(&uri).copied();
-
-            if current_version != deferred.document_version || last_edit != Some(deferred.last_edit)
+        for key in ready_keys {
+            let Some(deferred) = pending.remove(&key) else {
+                continue;
+            };
+            let (uri, server_id) = key;
+            let Some(&current_version) = versions.get(&uri) else {
+                continue;
+            };
+            if !deferred.diagnostics.is_empty()
+                && (current_version != deferred.document_version
+                    || local_edits.get(&uri) != Some(&deferred.last_edit))
             {
                 continue;
             }
 
-            self.set_diagnostics(uri, &server_id, deferred.diagnostics, None)
-                .await;
+            self.store_diagnostics(
+                &uri,
+                &server_id,
+                deferred.diagnostics,
+                None,
+                current_version,
+            )
+            .await;
         }
     }
 
@@ -1567,6 +1484,170 @@ mod tests {
         manager.apply_deferred_diagnostics().await;
 
         assert!(manager.get_diagnostics(&uri).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn deferred_clear_survives_another_edit_and_flush() {
+        let manager = LspManager::new();
+        let uri: Uri = "file:///stale.js".parse().unwrap();
+        let server_id = "javascript";
+
+        manager
+            .set_diagnostics(uri.clone(), server_id, vec![Diagnostic::default()], None)
+            .await;
+        manager
+            .document_versions
+            .lock()
+            .await
+            .insert(uri.clone(), 2);
+        manager
+            .last_sent_versions
+            .lock()
+            .await
+            .insert(uri.clone(), 1);
+        manager
+            .last_local_edit
+            .lock()
+            .await
+            .insert(uri.clone(), Instant::now());
+
+        manager
+            .set_diagnostics(uri.clone(), server_id, Vec::new(), None)
+            .await;
+        manager.increment_document_version(&uri).await;
+        manager
+            .last_local_edit
+            .lock()
+            .await
+            .insert(uri.clone(), Instant::now());
+
+        manager
+            .deferred_diagnostics
+            .lock()
+            .await
+            .get_mut(&(uri.clone(), server_id.to_string()))
+            .unwrap()
+            .apply_after = Instant::now();
+
+        manager.apply_deferred_diagnostics().await;
+        assert_eq!(manager.get_diagnostics(&uri).await.len(), 1);
+
+        manager
+            .last_sent_versions
+            .lock()
+            .await
+            .insert(uri.clone(), 3);
+        manager
+            .last_local_edit
+            .lock()
+            .await
+            .insert(uri.clone(), Instant::now());
+        manager.apply_deferred_diagnostics().await;
+
+        let snapshot = manager.display_diagnostic_snapshot(&uri).await;
+        assert!(snapshot.current);
+        assert!(snapshot.diagnostics.is_empty());
+        assert!(manager.get_diagnostics(&uri).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn merged_diagnostics_follow_publications_and_server_removal() {
+        let manager = LspManager::new();
+        let uri: Uri = "file:///stale.js".parse().unwrap();
+        let syntax = Diagnostic {
+            message: "syntax error".into(),
+            ..Default::default()
+        };
+        let lint = Diagnostic {
+            message: "lint warning".into(),
+            ..Default::default()
+        };
+
+        manager
+            .set_diagnostics(uri.clone(), "javascript", vec![syntax.clone()], None)
+            .await;
+        assert_eq!(manager.get_diagnostics(&uri).await, vec![syntax]);
+
+        manager
+            .set_diagnostics(uri.clone(), "javascript:lint", vec![lint.clone()], None)
+            .await;
+        assert_eq!(manager.get_diagnostics(&uri).await.len(), 2);
+
+        manager.forget_server_documents("javascript").await;
+        assert_eq!(manager.get_diagnostics(&uri).await, vec![lint]);
+
+        manager
+            .set_diagnostics(uri.clone(), "javascript:lint", Vec::new(), None)
+            .await;
+        assert!(manager.get_diagnostics(&uri).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn late_versioned_clear_only_retracts_older_errors() {
+        let manager = LspManager::new();
+        let uri: Uri = "file:///stale.rs".parse().unwrap();
+        manager
+            .set_diagnostics(uri.clone(), "rust", vec![Diagnostic::default()], Some(1))
+            .await;
+        manager
+            .document_versions
+            .lock()
+            .await
+            .insert(uri.clone(), 3);
+        manager
+            .last_sent_versions
+            .lock()
+            .await
+            .insert(uri.clone(), 3);
+
+        manager
+            .set_diagnostics(uri.clone(), "rust", vec![], Some(2))
+            .await;
+        assert!(manager.get_diagnostics(&uri).await.is_empty());
+
+        manager
+            .set_diagnostics(uri.clone(), "rust", vec![Diagnostic::default()], None)
+            .await;
+        manager
+            .set_diagnostics(uri.clone(), "rust", vec![], Some(2))
+            .await;
+        assert_eq!(manager.get_diagnostics(&uri).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn newer_publication_supersedes_deferred_clear() {
+        let manager = LspManager::new();
+        let uri: Uri = "file:///stale.js".parse().unwrap();
+        let server_id = "javascript";
+
+        manager
+            .document_versions
+            .lock()
+            .await
+            .insert(uri.clone(), 2);
+        manager
+            .last_sent_versions
+            .lock()
+            .await
+            .insert(uri.clone(), 1);
+        manager
+            .set_diagnostics(uri.clone(), server_id, Vec::new(), None)
+            .await;
+
+        manager
+            .last_sent_versions
+            .lock()
+            .await
+            .insert(uri.clone(), 2);
+        manager
+            .set_diagnostics(uri.clone(), server_id, vec![Diagnostic::default()], Some(2))
+            .await;
+        manager.apply_deferred_diagnostics().await;
+
+        assert!(manager.deferred_diagnostics.lock().await.is_empty());
+        let snapshot = manager.display_diagnostic_snapshot(&uri).await;
+        assert!(snapshot.current);
+        assert_eq!(snapshot.diagnostics.len(), 1);
     }
 
     #[tokio::test]
